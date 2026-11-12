@@ -32,6 +32,42 @@ class KioskServicesApiTests(TestCase):
 
         self.assertEqual([item['prefix'] for item in data['services']], ['A', 'B', 'Z'])
 
+    def test_label_defaults_to_category_name(self):
+        Service.objects.create(name='General', prefix='A')
+
+        service = self.client.get(reverse('kiosk_services')).json()['services'][0]
+
+        self.assertEqual(service['label'], 'General')
+
+    def test_label_uses_display_name_when_set(self):
+        Service.objects.create(name='General OPD', display_name='General', prefix='A')
+
+        service = self.client.get(reverse('kiosk_services')).json()['services'][0]
+
+        self.assertEqual(service['label'], 'General')
+        self.assertEqual(service['name'], 'General OPD')
+
+
+class KioskScreenTests(TestCase):
+    """The kiosk buttons show the category name, never the serial prefix."""
+
+    def test_button_shows_category_name_not_prefix(self):
+        Service.objects.create(name='General', display_name='General OPD', prefix='9')
+
+        response = self.client.get(reverse('kiosk'))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'kiosk-category-name')
+        self.assertContains(response, '>General OPD<')
+        self.assertNotContains(response, 'kiosk-category-prefix')
+
+    def test_button_falls_back_to_name_when_display_name_is_blank(self):
+        Service.objects.create(name='Blood Collection', display_name='', prefix='B')
+
+        response = self.client.get(reverse('kiosk'))
+
+        self.assertContains(response, '>Blood Collection<')
+
 
 class GenerateTicketApiTests(TestCase):
     def test_generate_ticket_returns_number_and_feedback_url(self):

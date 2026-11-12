@@ -6,6 +6,14 @@ from django.utils import timezone
 
 class Service(models.Model):
     name = models.CharField(max_length=100)
+    display_name = models.CharField(
+        max_length=100,
+        blank=True,
+        help_text=(
+            "Name printed on the kiosk button. Leave blank to use the category "
+            "name. The prefix is only used to build ticket numbers."
+        ),
+    )
     prefix = models.CharField(max_length=2, unique=True, help_text="1-2 letter prefix like A, B, VIP")
     is_usual = models.BooleanField(
         default=False,
@@ -23,6 +31,11 @@ class Service(models.Model):
 
     def __str__(self):
         return f"{self.name} ({self.prefix})"
+
+    @property
+    def button_label(self):
+        """Text shown on the kiosk buttons (never the serial prefix)."""
+        return (self.display_name or "").strip() or self.name
 
     def next_ticket_number(self):
         today = timezone.localdate()

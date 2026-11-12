@@ -34,11 +34,26 @@ beyond .NET Framework 4.x, which ships with every Windows 10/11 install).
 
 | Endpoint | Used for |
 |----------|----------|
-| `GET /api/services/` | Active categories (`id`, `name`, `prefix`) and the on-screen branding, polled every `PollSeconds` |
+| `GET /api/services/` | Active categories (`id`, `name`, `label`, `prefix`) and the on-screen branding, polled every `PollSeconds` |
 | `POST /api/generate/` | Dispenses the ticket: returns `ticket_number`, `service`, `created_at`, `feedback_url` |
 
 Both endpoints are served by the Django app (`kiosk/views.py`), so the kiosk EXE needs
 the EQMS server reachable over the LAN. Nothing else on the PC has to be installed.
+
+## Category buttons
+
+Each button shows the category **name** in large text — never the serial prefix:
+
+* `Service.display_name` (admin → Services → *Display name*) is used when set, so the
+  button can read "General" while the category itself is "General OPD".
+* Otherwise the button falls back to `Service.name`.
+* The `prefix` (`A`, `3`, …) is only used to build ticket numbers (`A001`); it is not
+  displayed on the kiosk screen or on the receipt.
+
+The button label is delivered as `label` by `/api/services/`, drawn centred and
+word-wrapped (auto-shrinking) in `KioskForm.DrawTile`, so long names such as
+"Blood Collection" fit without clipping. The web kiosk (`/`) shows the same label via
+`Service.button_label`.
 
 ## Build
 

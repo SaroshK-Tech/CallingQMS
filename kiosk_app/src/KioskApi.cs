@@ -12,6 +12,8 @@ namespace EqmsKiosk
     {
         public int Id;
         public string Name;
+        /// <summary>Text shown on the kiosk button (category name, never the prefix).</summary>
+        public string Label;
         public string Prefix;
     }
 
@@ -72,7 +74,12 @@ namespace EqmsKiosk
                         ServiceDto service = new ServiceDto();
                         service.Id = ToInt(row, "id");
                         service.Name = ToText(row, "name");
+                        service.Label = ToText(row, "label");
                         service.Prefix = ToText(row, "prefix");
+                        if (string.IsNullOrEmpty(service.Label))
+                        {
+                            service.Label = service.Name;
+                        }
                         if (service.Id > 0)
                         {
                             services.Add(service);

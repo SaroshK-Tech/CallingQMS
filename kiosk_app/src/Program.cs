@@ -199,7 +199,8 @@ namespace EqmsKiosk
                     report.AppendLine("  OK - " + services.Count + " active categories");
                     foreach (ServiceDto service in services)
                     {
-                        report.AppendLine("  - " + service.Prefix + "  " + service.Name + "  (id " + service.Id + ")");
+                        report.AppendLine("  - " + service.Label + "  (id " + service.Id +
+                            ", prefix " + service.Prefix + ")");
                     }
                 }
             }

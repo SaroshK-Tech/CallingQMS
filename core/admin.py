@@ -31,10 +31,10 @@ class ServiceCounterInline(admin.TabularInline):
 
 @admin.register(Service)
 class ServiceAdmin(admin.ModelAdmin):
-    list_display = ['name', 'prefix', 'is_usual', 'is_active']
+    list_display = ['name', 'display_name', 'prefix', 'is_usual', 'is_active']
     list_filter = ['is_usual', 'is_active']
     list_editable = ['is_usual', 'is_active']
-    search_fields = ['name', 'prefix']
+    search_fields = ['name', 'display_name', 'prefix']
     inlines = [ServiceCounterInline]
 
 

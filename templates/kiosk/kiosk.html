@@ -13,9 +13,8 @@
     <div class="kiosk-categories">
         {% for service in services %}
         <button class="kiosk-btn kiosk-category-btn" data-service-id="{{ service.id }}"
-                data-service-name="{{ service.name }}" onclick="getTicket(this)">
-            <span class="kiosk-category-prefix">{{ service.prefix }}</span>
-            <span class="kiosk-category-name">{{ service.name }}</span>
+                data-service-name="{{ service.button_label }}" onclick="getTicket(this)">
+            <span class="kiosk-category-name">{{ service.button_label }}</span>
         </button>
         {% empty %}
         <div class="kiosk-no-categories">No categories are available right now.</div>

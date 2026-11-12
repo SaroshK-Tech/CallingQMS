@@ -234,19 +234,15 @@ img { max-width: 100%; }
     text-transform: none;
 }
 
-.kiosk-category-prefix {
-    font-size: clamp(30px, 4.4vw, 58px);
-    font-weight: 900;
-    line-height: 1;
-    letter-spacing: 2px;
-}
-
+/* The kiosk button shows the category name only - the prefix is just the
+   ticket-number serial and never appears on screen. */
 .kiosk-category-name {
-    font-size: clamp(11px, 1.3vw, 18px);
-    font-weight: 700;
+    font-size: clamp(18px, 2.2vw, 32px);
+    font-weight: 900;
+    line-height: 1.15;
     letter-spacing: 0.5px;
-    opacity: 0.92;
     text-transform: uppercase;
+    overflow-wrap: anywhere;
 }
 
 .kiosk-no-categories {

@@ -733,22 +733,50 @@ namespace EqmsKiosk
                 }
             }
 
-            float prefixSize = 50f * u;
-            if (prefixSize > rect.Height * 0.42f)
+            // The button shows the category name - never the serial prefix.
+            string label = busy ? "..." : (string.IsNullOrEmpty(service.Label) ? service.Name : service.Label);
+            label = (label ?? "").ToUpperInvariant();
+
+            float maxWidth = rect.Width - 30f * u;
+            float maxHeight = rect.Height - 28f * u;
+            float startSize = Math.Min(48f * u, maxHeight * 0.62f);
+            using (Font labelFont = FitTileFont(g, label, maxWidth, maxHeight, startSize))
+            using (SolidBrush labelBrush = new SolidBrush(Color.White))
+            using (StringFormat labelFormat = new StringFormat())
             {
-                prefixSize = rect.Height * 0.42f;
+                labelFormat.Alignment = StringAlignment.Center;
+                labelFormat.LineAlignment = StringAlignment.Center;
+                labelFormat.Trimming = StringTrimming.EllipsisWord;
+                g.DrawString(label, labelFont, labelBrush,
+                    new RectangleF(rect.X + 15f * u, rect.Y + 14f * u, maxWidth, maxHeight), labelFormat);
             }
-            using (Font prefixFont = new Font("Segoe UI", prefixSize, FontStyle.Bold, GraphicsUnit.Pixel))
-            using (Font nameFont = new Font("Segoe UI", Math.Max(11f, 16f * u), FontStyle.Bold, GraphicsUnit.Pixel))
+        }
+
+        /// <summary>
+        /// Largest bold font that fits a category name inside its button,
+        /// wrapping on word boundaries ("Blood Collection" stays on two lines).
+        /// </summary>
+        private static Font FitTileFont(Graphics g, string text, float maxWidth, float maxHeight, float startSize)
+        {
+            float size = Math.Max(12f, startSize);
+            while (size > 11f)
             {
-                string prefix = busy ? "..." : service.Prefix;
-                float prefixMeasure = DrawCentered(g, prefix, prefixFont, Color.White, rect.X + rect.Width / 2f,
-                    rect.Y + rect.Height * 0.18f, rect.Width - 12f * u);
-                string name = (service.Name ?? "").ToUpperInvariant();
-                DrawCentered(g, name, nameFont, Color.FromArgb(235, 255, 255, 255), rect.X + rect.Width / 2f,
-                    rect.Y + Math.Max(rect.Height * 0.62f, rect.Y + rect.Height * 0.18f + prefixMeasure),
-                    rect.Width - 16f * u);
+                Font probe = MakeFont(size, FontStyle.Bold);
+                bool fits;
+                using (StringFormat measureFormat = new StringFormat())
+                {
+                    measureFormat.Alignment = StringAlignment.Center;
+                    SizeF measured = g.MeasureString(text, probe, new SizeF(maxWidth, maxHeight), measureFormat);
+                    fits = measured.Height <= maxHeight && measured.Width <= maxWidth + 1f;
+                }
+                if (fits)
+                {
+                    return probe;
+                }
+                probe.Dispose();
+                size -= 2f;
             }
+            return MakeFont(11f, FontStyle.Bold);
         }
 
         private void DrawStatus(Graphics g, float w, float h, float u)

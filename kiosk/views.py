@@ -30,7 +30,12 @@ def kiosk_services(request):
         'footer': 'Powered by AlgoriSync',
         'server_time': timezone.localtime().strftime('%Y-%m-%d %H:%M:%S'),
         'services': [
-            {'id': service.id, 'name': service.name, 'prefix': service.prefix}
+            {
+                'id': service.id,
+                'name': service.name,
+                'label': service.button_label,
+                'prefix': service.prefix,
+            }
             for service in services
         ],
     })
