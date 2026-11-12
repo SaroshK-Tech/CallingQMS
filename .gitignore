@@ -16,6 +16,10 @@ error.txt
 *.log
 kiosk_config.txt
 
+# Standalone kiosk app (C# EXE): build output and machine-local settings
+kiosk_app/dist/
+kiosk_app.ini
+
 # PlatformIO build output
 .pio/
 .pioenvs/

@@ -1,3 +1,72 @@
-from django.test import TestCase
+import json
 
-# Create your tests here.
+from django.test import TestCase
+from django.urls import reverse
+
+from core.models import Service, Ticket
+
+
+class KioskServicesApiTests(TestCase):
+    """JSON feed consumed by the standalone kiosk dispenser EXE."""
+
+    def test_lists_only_active_services(self):
+        Service.objects.create(name='General', prefix='A')
+        Service.objects.create(name='VIP', prefix='B', is_active=False)
+
+        response = self.client.get(reverse('kiosk_services'))
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual([item['prefix'] for item in data['services']], ['A'])
+        self.assertEqual(data['services'][0]['name'], 'General')
+        self.assertIn('brand', data)
+        self.assertIn('title', data)
+        self.assertIn('server_time', data)
+
+    def test_services_are_ordered_by_prefix(self):
+        Service.objects.create(name='Zebra', prefix='Z')
+        Service.objects.create(name='Alpha', prefix='A')
+        Service.objects.create(name='Bravo', prefix='B')
+
+        data = self.client.get(reverse('kiosk_services')).json()
+
+        self.assertEqual([item['prefix'] for item in data['services']], ['A', 'B', 'Z'])
+
+
+class GenerateTicketApiTests(TestCase):
+    def test_generate_ticket_returns_number_and_feedback_url(self):
+        service = Service.objects.create(name='General', prefix='A')
+
+        response = self.client.post(
+            reverse('generate_ticket'),
+            data=json.dumps({'service_id': service.id}),
+            content_type='application/json',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data['ticket_number'], 'A001')
+        self.assertEqual(data['service'], 'General')
+        self.assertTrue(data['feedback_url'].endswith('/feedback/A001/'))
+        self.assertEqual(Ticket.objects.count(), 1)
+
+    def test_generate_ticket_falls_back_to_first_active_service(self):
+        Service.objects.create(name='General', prefix='A')
+
+        response = self.client.post(
+            reverse('generate_ticket'),
+            data=json.dumps({}),
+            content_type='application/json',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['ticket_number'], 'A001')
+
+    def test_generate_ticket_rejects_unknown_service(self):
+        response = self.client.post(
+            reverse('generate_ticket'),
+            data=json.dumps({'service_id': 999}),
+            content_type='application/json',
+        )
+
+        self.assertEqual(response.status_code, 404)

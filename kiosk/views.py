@@ -16,6 +16,26 @@ def kiosk_screen(request):
     })
 
 
+def kiosk_services(request):
+    """Category list + branding for the standalone kiosk dispenser app.
+
+    The native ``kiosk_app`` EXE polls this endpoint instead of scraping the
+    HTML page, and posts to :func:`generate_ticket` to dispense a ticket.
+    """
+    services = Service.objects.filter(is_active=True).order_by('prefix')
+    return JsonResponse({
+        'brand': 'AlgoriSync',
+        'title': 'Electronic Queue Management System',
+        'subtitle': 'Choose a category to get your ticket',
+        'footer': 'Powered by AlgoriSync',
+        'server_time': timezone.localtime().strftime('%Y-%m-%d %H:%M:%S'),
+        'services': [
+            {'id': service.id, 'name': service.name, 'prefix': service.prefix}
+            for service in services
+        ],
+    })
+
+
 @csrf_exempt
 def generate_ticket(request):
     if request.method != 'POST':
