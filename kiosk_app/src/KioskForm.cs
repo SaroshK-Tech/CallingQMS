@@ -29,7 +29,8 @@ namespace EqmsKiosk
         private readonly System.Windows.Forms.Timer _popupTimer = new System.Windows.Forms.Timer();
         private readonly System.Windows.Forms.Timer _statusTimer = new System.Windows.Forms.Timer();
 
-        private Image _logo;
+        private Image _clientLogo;   // top of the screen (client's own logo)
+        private Image _brandLogo;    // bottom of the screen (AlgoriSync)
         private TicketDto _popup;
         private UnlockPanelForm _servicePanel;
         private bool _unlocked;
@@ -51,7 +52,10 @@ namespace EqmsKiosk
                      _fontButton, _fontStatus, _fontPopupLabel;
 
         private RectangleF _logoRect;
+        private RectangleF _footerRect;
         private RectangleF _secretRect;
+        private float _categoriesTop;
+        private float _categoriesBottom;
         private RectangleF _retryRect;
         private RectangleF _okRect;
 
@@ -75,17 +79,7 @@ namespace EqmsKiosk
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
                      ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
 
-            try
-            {
-                if (System.IO.File.Exists(KioskConfig.LogoPath))
-                {
-                    _logo = Image.FromFile(KioskConfig.LogoPath);
-                }
-            }
-            catch
-            {
-                _logo = null;
-            }
+            LoadLogos();
 
             _pollTimer.Interval = Math.Max(5, config.PollSeconds) * 1000;
             _pollTimer.Tick += delegate { if (!_busy && !_unlocked) LoadServices(false); };
@@ -100,6 +94,44 @@ namespace EqmsKiosk
                 _statusTimer.Stop();
                 Invalidate();
             };
+        }
+
+        // ------------------------------------------------------------------
+        // Branding images: the client's logo on top, AlgoriSync at the bottom.
+        // ------------------------------------------------------------------
+        private void LoadLogos()
+        {
+            DisposeLogos();
+            _clientLogo = LoadImage(KioskConfig.LogoPath);
+            string clientPath = _config.ResolveClientLogoPath();
+            if (!string.Equals(clientPath, KioskConfig.LogoPath, StringComparison.OrdinalIgnoreCase))
+            {
+                Image client = LoadImage(clientPath);
+                if (client != null)
+                {
+                    _clientLogo = client;
+                }
+            }
+            _brandLogo = LoadImage(KioskConfig.LogoPath);
+        }
+
+        private static Image LoadImage(string path)
+        {
+            return ImageTools.Load(path);
+        }
+
+        private void DisposeLogos()
+        {
+            if (_clientLogo != null)
+            {
+                _clientLogo.Dispose();
+                _clientLogo = null;
+            }
+            if (_brandLogo != null)
+            {
+                _brandLogo.Dispose();
+                _brandLogo = null;
+            }
         }
 
         // ------------------------------------------------------------------
@@ -198,11 +230,7 @@ namespace EqmsKiosk
                     _api.Dispose();
                     _api = null;
                 }
-                if (_logo != null)
-                {
-                    _logo.Dispose();
-                    _logo = null;
-                }
+                DisposeLogos();
                 DisposeFonts();
             }
             base.Dispose(disposing);
@@ -230,6 +258,7 @@ namespace EqmsKiosk
             _api = new KioskApi(_config.ServerUrl);
             TopMost = _config.TopMost;
             _pollTimer.Interval = Math.Max(5, _config.PollSeconds) * 1000;
+            LoadLogos();
             _services.Clear();
             _loading = true;
             _offline = false;
@@ -367,7 +396,7 @@ namespace EqmsKiosk
             ReceiptData data = new ReceiptData();
             data.TicketNumber = ticket.TicketNumber;
             data.ServiceName = ticket.ServiceName;
-            data.DateTimeText = ticket.CreatedAt;
+            data.When = ParseTicketTime(ticket.CreatedAt);
             data.FeedbackUrl = ticket.FeedbackUrl;
             KioskConfig config = _config;
 
@@ -392,6 +421,26 @@ namespace EqmsKiosk
                     }
                 }
             });
+        }
+
+        /// <summary>Server timestamps are "yyyy-MM-dd HH:mm:ss" in local time.</summary>
+        private static DateTime ParseTicketTime(string text)
+        {
+            if (!string.IsNullOrEmpty(text))
+            {
+                DateTime parsed;
+                if (DateTime.TryParseExact(text.Trim(), "yyyy-MM-dd HH:mm:ss",
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.None, out parsed))
+                {
+                    return parsed;
+                }
+                if (DateTime.TryParse(text, out parsed))
+                {
+                    return parsed;
+                }
+            }
+            return DateTime.Now;
         }
 
         private void ClosePopup()
@@ -612,6 +661,7 @@ namespace EqmsKiosk
             }
 
             DrawHeader(g, w, h, u);
+            DrawFooter(g, w, h, u);
             DrawCategories(g, w, h, u);
 
             if (_status != null)
@@ -628,37 +678,93 @@ namespace EqmsKiosk
             }
         }
 
+        /// <summary>
+        /// Client logo on top, product title + "Take your ticket" underneath.
+        /// The AlgoriSync branding lives in the footer (see DrawFooter).
+        /// </summary>
         private void DrawHeader(Graphics g, float w, float h, float u)
         {
-            float top = h * 0.05f;
-            float logoHeight = Math.Min(180f * u, h * 0.16f);
-            float logoWidth = 0f;
-            if (_logo != null)
+            float top = h * 0.045f;
+            float logoHeight = Math.Min(170f * u, h * 0.15f);
+            float logoWidth;
+            if (_clientLogo != null)
             {
-                logoWidth = logoHeight * (_logo.Width / (float)_logo.Height);
+                logoWidth = logoHeight * (_clientLogo.Width / (float)_clientLogo.Height);
+                float maxWidth = w * 0.72f;
+                if (logoWidth > maxWidth)
+                {
+                    logoWidth = maxWidth;
+                    logoHeight = _clientLogo.Height * (logoWidth / _clientLogo.Width);
+                }
                 _logoRect = new RectangleF((w - logoWidth) / 2f, top, logoWidth, logoHeight);
-                g.DrawImage(_logo, _logoRect);
+                g.DrawImage(_clientLogo, _logoRect);
             }
             else
             {
-                _logoRect = new RectangleF(w / 2f - 60f * u, top, 120f * u, logoHeight);
+                logoWidth = Math.Min(360f * u, w * 0.5f);
+                _logoRect = new RectangleF((w - logoWidth) / 2f, top, logoWidth, logoHeight);
             }
-            _secretRect = RectangleF.Inflate(_logoRect, 30f * u, 30f * u);
 
-            float y = top + logoHeight + 6f * u;
-            y += DrawCentered(g, "ALGORISYNC", _fontBrand, Color.FromArgb(190, 255, 255, 255), w / 2f, y, w) + 2f * u;
-            y += DrawCentered(g, "Electronic Queue Management System", _fontTitle, Color.White, w / 2f, y, w * 0.94f) + 4f * u;
-            y += DrawCentered(g, "Choose a category to get your ticket", _fontSubtitle, Color.FromArgb(220, 255, 255, 255), w / 2f, y, w * 0.9f);
+            float y = _logoRect.Bottom + 10f * u;
+            y += DrawCentered(g, "Electronic Queue Management System", _fontTitle, Color.White, w / 2f, y, w * 0.94f) + 6f * u;
+            y += DrawCentered(g, "Take your ticket", _fontSubtitle, Color.FromArgb(225, 255, 255, 255), w / 2f, y, w * 0.9f);
 
-            float footerY = h - 30f * u;
-            DrawCentered(g, "Powered by AlgoriSync", _fontFooter, Color.FromArgb(120, 255, 255, 255), w / 2f, footerY, w);
+            _categoriesTop = y + 18f * u;
+        }
+
+        /// <summary>
+        /// AlgoriSync logo + footer text at the bottom of the screen.  This is
+        /// also the hidden service-mode tap target.
+        /// </summary>
+        private void DrawFooter(Graphics g, float w, float h, float u)
+        {
+            float logoHeight = Math.Min(80f * u, h * 0.09f);
+            float logoWidth = 0f;
+            if (_brandLogo != null)
+            {
+                logoWidth = logoHeight * (_brandLogo.Width / (float)_brandLogo.Height);
+                float maxWidth = w * 0.22f;
+                if (logoWidth > maxWidth)
+                {
+                    logoWidth = maxWidth;
+                    logoHeight = _brandLogo.Height * (logoWidth / _brandLogo.Width);
+                }
+            }
+
+            bool hasText = !string.IsNullOrEmpty(_config.FooterText) && _fontFooter != null;
+            float textHeight = hasText ? _fontFooter.Height + 4f * u : 0f;
+            float blockHeight = logoHeight + (logoWidth > 0f ? 4f * u : 0f) + textHeight;
+            float top = h - blockHeight - 20f * u;
+
+            float logoTop = top;
+            if (_brandLogo != null)
+            {
+                _footerRect = new RectangleF((w - logoWidth) / 2f, logoTop, logoWidth, logoHeight);
+                g.DrawImage(_brandLogo, _footerRect);
+                logoTop += logoHeight + 4f * u;
+            }
+            else
+            {
+                _footerRect = new RectangleF(w / 2f - 120f * u, logoTop, 240f * u, logoHeight);
+            }
+            if (hasText)
+            {
+                DrawCentered(g, _config.FooterText, _fontFooter, Color.FromArgb(150, 255, 255, 255), w / 2f, logoTop, w);
+            }
+
+            _secretRect = RectangleF.Inflate(_footerRect, 60f * u, 26f * u);
+            _categoriesBottom = top - 18f * u;
         }
 
         private void DrawCategories(Graphics g, float w, float h, float u)
         {
             _tileRects.Clear();
-            float top = _secretRect.Bottom + 16f * u;
-            float bottomLimit = h - 70f * u;
+            float top = _categoriesTop;
+            float bottomLimit = _categoriesBottom;
+            if (bottomLimit <= top)
+            {
+                bottomLimit = h - 40f * u;
+            }
             float available = bottomLimit - top;
 
             if (_loading && _services.Count == 0)

@@ -9,12 +9,21 @@ namespace EqmsKiosk
     internal sealed class SettingsForm : Form
     {
         private readonly KioskConfig _config;
+        private readonly Panel _content = new Panel();
 
         private readonly TextBox _server = new TextBox();
         private readonly ComboBox _printers = new ComboBox();
         private readonly ComboBox _paperWidth = new ComboBox();
         private readonly ComboBox _engine = new ComboBox();
+        private readonly TextBox _clientLogo = new TextBox();
         private readonly CheckBox _printLogo = new CheckBox();
+        private readonly CheckBox _printDateTime = new CheckBox();
+        private readonly CheckBox _printCategory = new CheckBox();
+        private readonly CheckBox _printFeedback = new CheckBox();
+        private readonly CheckBox _printWaitMessage = new CheckBox();
+        private readonly CheckBox _printFooter = new CheckBox();
+        private readonly TextBox _waitMessage = new TextBox();
+        private readonly TextBox _footerText = new TextBox();
         private readonly NumericUpDown _tapCount = new NumericUpDown();
         private readonly NumericUpDown _tapWindow = new NumericUpDown();
         private readonly TextBox _pin = new TextBox();
@@ -48,7 +57,7 @@ namespace EqmsKiosk
             _server.Location = new Point(controlX, y);
             _server.Size = new Size(controlWidth, 26);
             _server.Text = config.ServerUrl;
-            Controls.Add(_server);
+            _content.Controls.Add(_server);
             AddHint("e.g. http://192.168.1.10:8000", controlX, y + 29);
             y += 58;
 
@@ -69,7 +78,7 @@ namespace EqmsKiosk
                 // no printers installed
             }
             SelectPrinter(config.PrinterName);
-            Controls.Add(_printers);
+            _content.Controls.Add(_printers);
             y += 34;
 
             AddLabel("Paper width", labelX, y + 4);
@@ -79,7 +88,7 @@ namespace EqmsKiosk
             _paperWidth.Items.Add("80 mm (receipt)");
             _paperWidth.Items.Add("58 mm (receipt)");
             _paperWidth.SelectedIndex = config.PaperWidthMm == 58 ? 1 : 0;
-            Controls.Add(_paperWidth);
+            _content.Controls.Add(_paperWidth);
             y += 34;
 
             AddLabel("Print engine", labelX, y + 4);
@@ -101,15 +110,96 @@ namespace EqmsKiosk
             {
                 _engine.SelectedIndex = 0;
             }
-            Controls.Add(_engine);
+            _content.Controls.Add(_engine);
             y += 38;
 
-            _printLogo.Text = "Print the logo on the receipt";
+            _printLogo.Text = "Print the client logo at the top of the receipt";
             _printLogo.Location = new Point(controlX, y);
             _printLogo.Size = new Size(controlWidth, 24);
             _printLogo.Checked = config.PrintLogo;
-            Controls.Add(_printLogo);
+            _content.Controls.Add(_printLogo);
             y += 38;
+
+            AddLabel("Client logo", labelX, y + 4);
+            _clientLogo.Location = new Point(controlX, y);
+            _clientLogo.Size = new Size(240, 26);
+            _clientLogo.Text = config.ClientLogo;
+            _content.Controls.Add(_clientLogo);
+
+            Button browseLogo = new Button();
+            browseLogo.Text = "Browse...";
+            browseLogo.Location = new Point(controlX + 246, y - 1);
+            browseLogo.Size = new Size(80, 27);
+            browseLogo.Click += OnBrowseLogo;
+            _content.Controls.Add(browseLogo);
+
+            Button clearLogo = new Button();
+            clearLogo.Text = "Clear";
+            clearLogo.Location = new Point(controlX + 330, y - 1);
+            clearLogo.Size = new Size(70, 27);
+            clearLogo.Click += delegate { _clientLogo.Text = ""; };
+            _content.Controls.Add(clearLogo);
+            AddHint("PNG/JPG for the top of the kiosk screen; empty = AlgoriSync logo", controlX, y + 29, 440);
+            y += 58;
+
+            GroupBox receiptGroup = new GroupBox();
+            receiptGroup.Text = "Receipt - what to print";
+            receiptGroup.Location = new Point(labelX, y);
+            receiptGroup.Size = new Size(590, 158);
+            _content.Controls.Add(receiptGroup);
+
+            _printDateTime.Text = "Date && time row";
+            _printDateTime.Location = new Point(14, 22);
+            _printDateTime.Size = new Size(180, 24);
+            _printDateTime.Checked = config.PrintDateTime;
+            receiptGroup.Controls.Add(_printDateTime);
+
+            _printCategory.Text = "Category name";
+            _printCategory.Location = new Point(200, 22);
+            _printCategory.Size = new Size(180, 24);
+            _printCategory.Checked = config.PrintCategory;
+            receiptGroup.Controls.Add(_printCategory);
+
+            _printFeedback.Text = "Feedback link";
+            _printFeedback.Location = new Point(380, 22);
+            _printFeedback.Size = new Size(180, 24);
+            _printFeedback.Checked = config.PrintFeedback;
+            receiptGroup.Controls.Add(_printFeedback);
+
+            _printWaitMessage.Text = "Wait message";
+            _printWaitMessage.Location = new Point(14, 50);
+            _printWaitMessage.Size = new Size(180, 24);
+            _printWaitMessage.Checked = config.PrintWaitMessage;
+            receiptGroup.Controls.Add(_printWaitMessage);
+
+            _printFooter.Text = "AlgoriSync footer";
+            _printFooter.Location = new Point(200, 50);
+            _printFooter.Size = new Size(180, 24);
+            _printFooter.Checked = config.PrintFooter;
+            receiptGroup.Controls.Add(_printFooter);
+
+            Label waitLabel = new Label();
+            waitLabel.Text = "Wait text";
+            waitLabel.Location = new Point(14, 84);
+            waitLabel.Size = new Size(70, 20);
+            receiptGroup.Controls.Add(waitLabel);
+
+            _waitMessage.Location = new Point(90, 80);
+            _waitMessage.Size = new Size(484, 26);
+            _waitMessage.Text = config.WaitMessage;
+            receiptGroup.Controls.Add(_waitMessage);
+
+            Label footerLabel = new Label();
+            footerLabel.Text = "Footer text";
+            footerLabel.Location = new Point(14, 116);
+            footerLabel.Size = new Size(70, 20);
+            receiptGroup.Controls.Add(footerLabel);
+
+            _footerText.Location = new Point(90, 112);
+            _footerText.Size = new Size(484, 26);
+            _footerText.Text = config.FooterText;
+            receiptGroup.Controls.Add(_footerText);
+            y += 170;
 
             AddLabel("Secret tap code", labelX, y + 4);
             _tapCount.Location = new Point(controlX, y);
@@ -117,14 +207,14 @@ namespace EqmsKiosk
             _tapCount.Minimum = 2;
             _tapCount.Maximum = 20;
             _tapCount.Value = Math.Min(20, Math.Max(2, config.SecretTapCount));
-            Controls.Add(_tapCount);
+            _content.Controls.Add(_tapCount);
             AddHint("taps", controlX + 76, y + 5);
             _tapWindow.Location = new Point(controlX + 130, y);
             _tapWindow.Size = new Size(70, 26);
             _tapWindow.Minimum = 1;
             _tapWindow.Maximum = 20;
             _tapWindow.Value = Math.Min(20, Math.Max(1, config.SecretTapWindowMs / 1000));
-            Controls.Add(_tapWindow);
+            _content.Controls.Add(_tapWindow);
             AddHint("seconds", controlX + 206, y + 5);
             y += 38;
 
@@ -133,19 +223,19 @@ namespace EqmsKiosk
             _pin.Size = new Size(140, 26);
             _pin.Text = config.SecretPin;
             _pin.MaxLength = 32;
-            Controls.Add(_pin);
+            _content.Controls.Add(_pin);
             _requirePin.Text = "Ask for PIN";
             _requirePin.Location = new Point(controlX + 160, y + 3);
             _requirePin.Size = new Size(160, 24);
             _requirePin.Checked = config.RequirePin;
-            Controls.Add(_requirePin);
+            _content.Controls.Add(_requirePin);
             y += 38;
 
             _topMost.Text = "Keep the kiosk always on top";
             _topMost.Location = new Point(controlX, y);
             _topMost.Size = new Size(controlWidth, 24);
             _topMost.Checked = config.TopMost;
-            Controls.Add(_topMost);
+            _content.Controls.Add(_topMost);
             y += 32;
 
             AddLabel("Refresh categories", labelX, y + 4);
@@ -154,7 +244,7 @@ namespace EqmsKiosk
             _poll.Minimum = 5;
             _poll.Maximum = 600;
             _poll.Value = Math.Min(600, Math.Max(5, config.PollSeconds));
-            Controls.Add(_poll);
+            _content.Controls.Add(_poll);
             AddHint("seconds", controlX + 76, y + 5);
             y += 38;
 
@@ -162,14 +252,14 @@ namespace EqmsKiosk
             _startWithWindows.Location = new Point(controlX, y);
             _startWithWindows.Size = new Size(controlWidth, 24);
             _startWithWindows.Checked = ShellManager.StartsWithWindows();
-            Controls.Add(_startWithWindows);
+            _content.Controls.Add(_startWithWindows);
             y += 38;
 
             GroupBox shellGroup = new GroupBox();
             shellGroup.Text = "Windows shell (kiosk replaces explorer.exe)";
             shellGroup.Location = new Point(labelX, y);
             shellGroup.Size = new Size(590, 122);
-            Controls.Add(shellGroup);
+            _content.Controls.Add(shellGroup);
 
             _shellStatus.Location = new Point(14, 24);
             _shellStatus.Size = new Size(560, 42);
@@ -198,32 +288,84 @@ namespace EqmsKiosk
 
             y += 134;
 
+            Panel actions = new Panel();
+            actions.Dock = DockStyle.Bottom;
+            actions.Height = 54;
+
             Button testPrint = new Button();
             testPrint.Text = "Test print";
-            testPrint.Location = new Point(labelX, y);
+            testPrint.Location = new Point(labelX, 10);
             testPrint.Size = new Size(120, 34);
             testPrint.Click += OnTestPrint;
-            Controls.Add(testPrint);
+            actions.Controls.Add(testPrint);
 
             Button save = new Button();
             save.Text = "Save";
-            save.Location = new Point(470, y);
+            save.Location = new Point(440, 10);
             save.Size = new Size(100, 34);
             save.Click += OnSave;
-            Controls.Add(save);
+            actions.Controls.Add(save);
 
             Button cancel = new Button();
             cancel.Text = "Cancel";
-            cancel.Location = new Point(580, y);
+            cancel.Location = new Point(548, 10);
             cancel.Size = new Size(80, 34);
             cancel.DialogResult = DialogResult.Cancel;
-            Controls.Add(cancel);
+            actions.Controls.Add(cancel);
 
             AcceptButton = save;
             CancelButton = cancel;
-            ClientSize = new Size(640, y + 56);
+
+            // The dialog grew with the receipt options; the content panel scrolls
+            // on small screens while the action buttons stay pinned to the bottom.
+            _content.AutoScroll = true;
+            _content.AutoScrollMinSize = new Size(0, y + 8);
+            _content.Dock = DockStyle.Fill;
+            _content.BackColor = Color.White;
+            Controls.Add(_content);
+            Controls.Add(actions);
+
+            int wantedHeight = y + actions.Height + 8;
+            Rectangle work = Screen.PrimaryScreen.WorkingArea;
+            int maxHeight = Math.Max(480, work.Height - 80);
+            ClientSize = new Size(640, Math.Min(wantedHeight, maxHeight));
+            Shown += delegate
+            {
+                _content.AutoScrollPosition = new Point(0, 0);
+                _server.Focus();
+            };
 
             UpdateShellStatus();
+        }
+
+        private void OnBrowseLogo(object sender, EventArgs e)
+        {
+            using (OpenFileDialog dialog = new OpenFileDialog())
+            {
+                dialog.Title = "Client logo (shown at the top of the kiosk screen and receipt)";
+                dialog.Filter = "Images (*.png;*.jpg;*.jpeg;*.bmp)|*.png;*.jpg;*.jpeg;*.bmp|All files (*.*)|*.*";
+                dialog.CheckFileExists = true;
+                string current = _clientLogo.Text.Trim();
+                if (current.Length > 0)
+                {
+                    try
+                    {
+                        string directory = System.IO.Path.GetDirectoryName(current);
+                        if (!string.IsNullOrEmpty(directory) && System.IO.Directory.Exists(directory))
+                        {
+                            dialog.InitialDirectory = directory;
+                        }
+                    }
+                    catch
+                    {
+                        // ignore, keep the default folder
+                    }
+                }
+                if (dialog.ShowDialog(this) == DialogResult.OK)
+                {
+                    _clientLogo.Text = dialog.FileName;
+                }
+            }
         }
 
         private void SelectPrinter(string printerName)
@@ -249,19 +391,24 @@ namespace EqmsKiosk
             label.Text = text;
             label.Location = new Point(x, y);
             label.Size = new Size(180, 22);
-            Controls.Add(label);
+            _content.Controls.Add(label);
             return label;
         }
 
         private Label AddHint(string text, int x, int y)
+        {
+            return AddHint(text, x, y, 220);
+        }
+
+        private Label AddHint(string text, int x, int y, int width)
         {
             Label label = new Label();
             label.Text = text;
             label.ForeColor = Color.Gray;
             label.Font = new Font("Segoe UI", 8.5f);
             label.Location = new Point(x, y);
-            label.Size = new Size(220, 18);
-            Controls.Add(label);
+            label.Size = new Size(width, 18);
+            _content.Controls.Add(label);
             return label;
         }
 
@@ -286,6 +433,14 @@ namespace EqmsKiosk
             probe.PaperWidthMm = _paperWidth.SelectedIndex == 1 ? 58 : 80;
             probe.PrintMode = _engine.SelectedIndex == 0 ? "Auto" : (_engine.SelectedIndex == 1 ? "Gdi" : "EscPos");
             probe.PrintLogo = _printLogo.Checked;
+            probe.ClientLogo = _clientLogo.Text.Trim();
+            probe.PrintDateTime = _printDateTime.Checked;
+            probe.PrintCategory = _printCategory.Checked;
+            probe.PrintFeedback = _printFeedback.Checked;
+            probe.PrintWaitMessage = _printWaitMessage.Checked;
+            probe.PrintFooter = _printFooter.Checked;
+            probe.WaitMessage = _waitMessage.Text.Trim();
+            probe.FooterText = _footerText.Text.Trim();
 
             Cursor previous = Cursor;
             Cursor = Cursors.WaitCursor;
@@ -327,11 +482,29 @@ namespace EqmsKiosk
                 return;
             }
 
+            string clientLogo = _clientLogo.Text.Trim();
+            if (clientLogo.Length > 0 && !System.IO.File.Exists(clientLogo))
+            {
+                MessageBox.Show(this, "The client logo file was not found:" + Environment.NewLine + clientLogo +
+                    Environment.NewLine + Environment.NewLine + "Pick the file again or press Clear.",
+                    "EQMS Kiosk", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                _clientLogo.Focus();
+                return;
+            }
+
             _config.ServerUrl = url;
             _config.PrinterName = _printers.SelectedIndex <= 0 ? "" : Convert.ToString(_printers.SelectedItem);
             _config.PaperWidthMm = _paperWidth.SelectedIndex == 1 ? 58 : 80;
             _config.PrintMode = _engine.SelectedIndex == 0 ? "Auto" : (_engine.SelectedIndex == 1 ? "Gdi" : "EscPos");
             _config.PrintLogo = _printLogo.Checked;
+            _config.ClientLogo = clientLogo;
+            _config.PrintDateTime = _printDateTime.Checked;
+            _config.PrintCategory = _printCategory.Checked;
+            _config.PrintFeedback = _printFeedback.Checked;
+            _config.PrintWaitMessage = _printWaitMessage.Checked;
+            _config.PrintFooter = _printFooter.Checked;
+            _config.WaitMessage = _waitMessage.Text.Trim().Length == 0 ? "Please be patient and wait for your turn" : _waitMessage.Text.Trim();
+            _config.FooterText = _footerText.Text.Trim();
             _config.SecretTapCount = (int)_tapCount.Value;
             _config.SecretTapWindowMs = (int)_tapWindow.Value * 1000;
             _config.SecretPin = _pin.Text.Trim();

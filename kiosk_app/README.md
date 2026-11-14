@@ -22,6 +22,7 @@ kiosk_app/
    ├─ UnlockPanelForm.cs     # small "service mode" window shown while unlocked
    ├─ KioskApi.cs            # JSON client for /api/services/ and /api/generate/
    ├─ ReceiptPrinter.cs      # GDI + ESC/POS printing, PNG receipt preview
+   ├─ ImageTools.cs          # logo loading, border trimming for the printer
    ├─ RawPrinterHelper.cs    # raw spooler writes for ESC/POS
    ├─ ShellManager.cs        # Winlogon shell, Run-key autostart, UAC elevation
    └─ Config.cs              # kiosk_app.ini reader/writer
@@ -55,6 +56,21 @@ word-wrapped (auto-shrinking) in `KioskForm.DrawTile`, so long names such as
 "Blood Collection" fit without clipping. The web kiosk (`/`) shows the same label via
 `Service.button_label`.
 
+## Screen branding
+
+The kiosk screen is painted in `KioskForm.cs` and has two logo slots:
+
+* **Top** – the client logo (`ClientLogo` setting, any PNG/JPG). Without it the bundled
+  AlgoriSync logo appears instead. Under it the screen reads
+  *"Electronic Queue Management System"* and *"Take your ticket"*.
+* **Bottom** – the AlgoriSync logo (bundled `logo01.png`) with the small footer text
+  `FooterText` (default *Powered by AlgoriSync*).
+
+Pick the client logo in **service mode → Settings → Client logo → Browse…** (or set
+`ClientLogo=` in the INI by hand); **Clear** falls back to the bundled AlgoriSync logo.
+Transparency is kept on screen, and the file is only read when it exists — a missing path
+shows the bundled logo, it never breaks the screen.
+
 ## Build
 
 ```bat
@@ -85,7 +101,15 @@ Settings are stored in `kiosk_app.ini` **next to the EXE**:
 | `PrinterName` | *(empty)* | Windows printer name; empty = the Windows default printer |
 | `PaperWidthMm` | `80` | Receipt paper width, `80` or `58` |
 | `PrintMode` | `Auto` | `Auto`, `Gdi` or `EscPos` (see [Printing](#printing)) |
-| `PrintLogo` | `True` | Print the brand logo on the receipt |
+| `ClientLogo` | *(empty)* | Client logo path for the screen top + receipt top; empty = bundled AlgoriSync logo |
+| `PrintLogo` | `True` | Print the client logo across the top of the receipt |
+| `PrintDateTime` | `True` | Small row with time (left) and date (right) under the logo |
+| `PrintCategory` | `False` | Print the category name under the ticket number |
+| `PrintFeedback` | `False` | Print the feedback heading + link |
+| `PrintWaitMessage` | `True` | Print the wait message under the ticket number |
+| `PrintFooter` | `True` | Print the AlgoriSync logo + footer text |
+| `WaitMessage` | `Please be patient and wait for your turn` | Text of the wait line |
+| `FooterText` | `Powered by AlgoriSync` | Small footer line under the AlgoriSync logo |
 | `SecretTapCount` | `5` | Taps on the logo needed to unlock service mode |
 | `SecretTapWindowMs` | `3000` | Taps must happen inside this window (ms) |
 | `SecretPin` | `2468` | PIN asked after the tap code (**change it before deployment**) |
@@ -130,6 +154,27 @@ The kiosk minimises and a small **EQMS Kiosk – service mode** window opens:
 
 Anything that leaves service mode (closing the panel, **Lock kiosk now**) puts the kiosk
 back to full screen. The tap counter and PIN are only active while locked.
+
+## Receipt layout
+
+The receipt is built from blocks, top to bottom; every block can be switched off in
+**service mode → Settings → Receipt – what to print**, so "what to print" is a
+configuration choice, not a code change:
+
+| # | Block | Toggle |
+|---|-------|--------|
+| 1 | Client logo, **full paper width** (empty border trimmed so the artwork fills 58/80 mm) | `PrintLogo` |
+| 2 | Small-font row: **time `HH:MM:SS AM/PM` on the left, date `DD-MMM-YYYY` on the right** | `PrintDateTime` |
+| 3 | **Ticket number**, centred, auto-sized to fill the width | always printed |
+| 4 | *Please be patient and wait for your turn* (editable `WaitMessage`) | `PrintWaitMessage` |
+| 5 | Category name | `PrintCategory` |
+| 6 | Feedback heading + link | `PrintFeedback` (off by default) |
+| 7 | AlgoriSync logo + footer text (`FooterText`, smaller font) | `PrintFooter` |
+
+Both engines render the same order: GDI draws it directly (used for the PNG preview),
+ESC/POS emits the same blocks as raw commands with a rasterised logo. `--diagnose`
+writes `receipt_preview.png` **and** reports the size of the generated ESC/POS stream
+without printing anything, so the layout can be checked on a PC with no printer.
 
 ## Printing
 
@@ -219,7 +264,7 @@ right-click the EXE → *Properties* → *Unblock*). That prompt never appears a
 | `--config` | Open the settings window, then start the kiosk |
 | `--server http://IP:8000` | Set and save the server URL, then start the kiosk |
 | `--print-test` | Print a sample receipt and exit |
-| `--diagnose` | Write `kiosk_diagnose.txt` (server reachability, categories, printers, shell state) and `receipt_preview.png`; print nothing |
+| `--diagnose` | Write `kiosk_diagnose.txt` (server reachability, categories, printers, shell state, receipt options), render `receipt_preview.png` and smoke-test the ESC/POS stream; print nothing |
 | `--install-shell` | Make this EXE the Windows shell (elevates via UAC) |
 | `--restore-shell` | Put the previous shell back (elevates via UAC) |
 
@@ -244,6 +289,8 @@ tap code instead of starting another window.
 | `Ticket failed: …` | Server rejected `POST /api/generate/` (inactive category, DB error). The message comes from the server. |
 | `Print failed: …` | No printer selected/installed, printer offline, or wrong engine. Service mode → select printer → **Test print**. |
 | Receipt is cut off or too small | Wrong `PaperWidthMm` (80 vs 58) or engine; try `Gdi` for non-Epson printers. |
+| Client logo missing on screen/receipt | `ClientLogo` path is wrong or the file was moved; pick it again in settings (the screen falls back to the bundled AlgoriSync logo, the receipt just omits it). |
+| Date/time or wait text missing on the receipt | The matching block is switched off in **Receipt – what to print** (`PrintDateTime`, `PrintWaitMessage`). |
 | Tap code does nothing | Taps must be on the logo and inside the configured window; or the app is already in service mode. `Ctrl+Shift+F12` always works. |
 | `EQMS kiosk is already running` | Another instance holds the mutex; use the tap code / hotkey instead of launching a new one. |
 | Settings will not save | The folder is read-only (e.g. `C:\Program Files`). Keep the app in a writable folder. |

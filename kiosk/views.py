@@ -26,7 +26,7 @@ def kiosk_services(request):
     return JsonResponse({
         'brand': 'AlgoriSync',
         'title': 'Electronic Queue Management System',
-        'subtitle': 'Choose a category to get your ticket',
+        'subtitle': 'Take your ticket',
         'footer': 'Powered by AlgoriSync',
         'server_time': timezone.localtime().strftime('%Y-%m-%d %H:%M:%S'),
         'services': [

@@ -170,6 +170,10 @@ namespace EqmsKiosk
             report.AppendLine("Server URL   : " + config.ServerUrl);
             report.AppendLine("Printer      : " + ReceiptPrinter.ResolvePrinterName(config));
             report.AppendLine("Print mode   : " + config.PrintMode + "  (paper " + config.PaperWidthMm + " mm)");
+            report.AppendLine("Client logo  : " + (config.ClientLogo.Length == 0 ? "(none - bundled AlgoriSync logo)" : config.ClientLogo));
+            report.AppendLine("Receipt      : logo=" + config.PrintLogo + " datetime=" + config.PrintDateTime +
+                " category=" + config.PrintCategory + " feedback=" + config.PrintFeedback +
+                " wait=" + config.PrintWaitMessage + " footer=" + config.PrintFooter);
             report.AppendLine("Secret code  : " + config.SecretTapCount + " taps within " + config.SecretTapWindowMs + " ms");
             report.AppendLine("Shell mode   : " + (ShellManager.IsInstalledAsShell() ? "kiosk (explorer replaced)" : "explorer"));
             report.AppendLine("Administrator: " + ShellManager.IsAdministrator());
@@ -214,12 +218,16 @@ namespace EqmsKiosk
                 ReceiptData sample = new ReceiptData();
                 sample.TicketNumber = "A001";
                 sample.ServiceName = "General";
-                sample.DateTimeText = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+                sample.When = DateTime.Now;
                 sample.FeedbackUrl = config.ServerUrl + "/feedback/A001/";
                 string preview = Path.Combine(KioskConfig.AppDir, "receipt_preview.png");
                 ReceiptPrinter.SavePreview(config, sample, preview);
                 report.AppendLine();
                 report.AppendLine("Receipt preview: " + preview);
+
+                // Smoke-test the raw thermal stream without touching the printer.
+                byte[] escpos = ReceiptPrinter.BuildEscPos(config, sample);
+                report.AppendLine("ESC/POS render : OK - " + (escpos == null ? 0 : escpos.Length) + " bytes");
             }
             catch (Exception ex)
             {

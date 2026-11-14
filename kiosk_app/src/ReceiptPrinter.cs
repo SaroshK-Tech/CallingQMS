@@ -4,7 +4,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Printing;
 using System.Drawing.Text;
-using System.IO;
+using System.Globalization;
 using System.Text;
 
 namespace EqmsKiosk
@@ -13,7 +13,7 @@ namespace EqmsKiosk
     {
         public string TicketNumber;
         public string ServiceName;
-        public string DateTimeText;
+        public DateTime When;
         public string FeedbackUrl;
     }
 
@@ -28,6 +28,13 @@ namespace EqmsKiosk
     ///
     /// In <c>Auto</c> mode the printer driver name is inspected and ESC/POS is
     /// preferred for known thermal receipt drivers.
+    ///
+    /// Layout (each block can be switched off in service mode):
+    ///   client logo  (100 % of the paper width)
+    ///   time (left) ............ date (right)
+    ///   TICKET NUMBER (big, centred)
+    ///   please be patient and wait for your turn
+    ///   AlgoriSync logo + footer text (footnote size)
     /// </summary>
     internal static class ReceiptPrinter
     {
@@ -90,7 +97,7 @@ namespace EqmsKiosk
             ReceiptData data = new ReceiptData();
             data.TicketNumber = "A001";
             data.ServiceName = "General";
-            data.DateTimeText = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+            data.When = DateTime.Now;
             data.FeedbackUrl = config.ServerUrl + "/feedback/A001/";
             Print(config, data);
         }
@@ -197,6 +204,25 @@ namespace EqmsKiosk
         }
 
         // ------------------------------------------------------------------
+        // Shared formatting
+        // ------------------------------------------------------------------
+        public static string FormatDate(DateTime when)
+        {
+            return when.ToString("dd-MMM-yyyy", CultureInfo.InvariantCulture);
+        }
+
+        public static string FormatTime(DateTime when)
+        {
+            return when.ToString("hh:mm:ss tt", CultureInfo.InvariantCulture);
+        }
+
+        private static Image LoadImage(string path)
+        {
+            // Trim the empty border so the logo fills the paper width.
+            return ImageTools.LoadTrimmed(path, 238);
+        }
+
+        // ------------------------------------------------------------------
         // GDI engine
         // ------------------------------------------------------------------
         private static void PrintGdi(KioskConfig config, ReceiptData data)
@@ -284,110 +310,152 @@ namespace EqmsKiosk
             g.InterpolationMode = InterpolationMode.HighQualityBicubic;
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
 
-            float x = area.X + 12f;
-            float width = area.Width - 24f;
-            float center = area.X + area.Width / 2f;
-            float y = area.Y + 14f;
+            float left = area.X;
+            float width = area.Width;
+            float padding = Math.Max(4f, width * 0.025f);
+            float contentWidth = width - padding * 2f;
+            float center = left + width / 2f;
+            float y = area.Y + 6f;
+
             StringFormat centerFormat = new StringFormat();
             centerFormat.Alignment = StringAlignment.Center;
             centerFormat.LineAlignment = StringAlignment.Near;
+            centerFormat.FormatFlags = StringFormatFlags.NoWrap;
 
-            Image logo = null;
-            if (config.PrintLogo && File.Exists(KioskConfig.LogoPath))
+            StringFormat wrapFormat = new StringFormat();
+            wrapFormat.Alignment = StringAlignment.Center;
+            wrapFormat.LineAlignment = StringAlignment.Near;
+
+            Image clientLogo = null;
+            Image brandLogo = null;
+            try
             {
-                try
+                // 1. Client logo across the full paper width.
+                if (config.PrintLogo)
                 {
-                    logo = Image.FromFile(KioskConfig.LogoPath);
+                    clientLogo = LoadImage(config.ResolveClientLogoPath());
                 }
-                catch
+                if (clientLogo != null)
                 {
-                    logo = null;
-                }
-            }
-
-            using (Pen dashed = new Pen(Color.Black, 2f))
-            using (Pen thick = new Pen(Color.Black, 4f))
-            {
-                dashed.DashStyle = DashStyle.Dash;
-
-                if (logo != null)
-                {
-                    float logoHeight = 80f;
-                    float logoWidth = logo.Width * (logoHeight / logo.Height);
-                    if (logoWidth > width)
+                    float logoWidth = width;
+                    float logoHeight = clientLogo.Height * (logoWidth / clientLogo.Width);
+                    float maxHeight = area.Height * 0.45f;
+                    if (logoHeight > maxHeight)
                     {
-                        logoWidth = width;
-                        logoHeight = logo.Height * (width / logo.Width);
+                        logoHeight = maxHeight;
+                        logoWidth = clientLogo.Width * (logoHeight / clientLogo.Height);
                     }
-                    g.DrawImage(logo, center - logoWidth / 2f, y, logoWidth, logoHeight);
-                    y += logoHeight + 10f;
+                    g.DrawImage(clientLogo, left + (width - logoWidth) / 2f, y, logoWidth, logoHeight);
+                    y += logoHeight + 8f;
                 }
 
-                g.DrawLine(thick, x, y, x + width, y);
-                y += 12f;
+                // 2. Time on the left, date on the right, in a small font.
+                if (config.PrintDateTime)
+                {
+                    using (Font small = FontOf(7.5f, FontStyle.Regular))
+                    {
+                        float rowHeight = small.GetHeight(g);
+                        using (StringFormat leftFormat = new StringFormat())
+                        using (StringFormat rightFormat = new StringFormat())
+                        {
+                            leftFormat.Alignment = StringAlignment.Near;
+                            leftFormat.FormatFlags = StringFormatFlags.NoWrap;
+                            rightFormat.Alignment = StringAlignment.Far;
+                            rightFormat.FormatFlags = StringFormatFlags.NoWrap;
+                            g.DrawString(FormatTime(data.When), small, Brushes.Black,
+                                new RectangleF(left + padding, y, contentWidth, rowHeight), leftFormat);
+                            g.DrawString(FormatDate(data.When), small, Brushes.Black,
+                                new RectangleF(left + padding, y, contentWidth, rowHeight), rightFormat);
+                        }
+                        y += rowHeight + 6f;
+                    }
+                }
 
-                y += DrawText(g, "ELECTRONIC QUEUE", FontOf(11f, FontStyle.Bold), center, y, width, centerFormat);
-                y += DrawText(g, "MANAGEMENT SYSTEM", FontOf(11f, FontStyle.Bold), center, y, width, centerFormat);
-                y += DrawText(g, "AlgoriSync", FontOf(9f, FontStyle.Bold), center, y, width, centerFormat) + 4f;
-
-                g.DrawLine(dashed, x, y, x + width, y);
-                y += 10f;
-
-                y += DrawText(g, "YOUR TICKET NUMBER", FontOf(8f, FontStyle.Regular), center, y, width, centerFormat) + 2f;
-
-                float numberSize = 30f;
-                using (Font probe = FontOf(numberSize, FontStyle.Bold))
+                // 3. Ticket number: full width, as tall as it needs to be.
+                float baseWidth = MmToUnits(80);
+                float numberPoints = Math.Max(18f, 46f * (width / baseWidth));
                 using (StringFormat noWrap = new StringFormat())
                 {
                     noWrap.Alignment = StringAlignment.Center;
                     noWrap.FormatFlags = StringFormatFlags.NoWrap;
-                    SizeF measured = g.MeasureString(data.TicketNumber, probe, new SizeF(width, 1000f), noWrap);
-                    while (measured.Width > width && numberSize > 12f)
+                    while (numberPoints > 14f)
                     {
-                        numberSize -= 2f;
-                        using (Font next = FontOf(numberSize, FontStyle.Bold))
+                        using (Font probe = FontOf(numberPoints, FontStyle.Bold))
                         {
-                            measured = g.MeasureString(data.TicketNumber, next, new SizeF(width, 1000f), noWrap);
+                            SizeF measured = g.MeasureString(data.TicketNumber, probe, new SizeF(contentWidth, 5000f), noWrap);
+                            if (measured.Width <= contentWidth)
+                            {
+                                break;
+                            }
                         }
+                        numberPoints -= 2f;
                     }
+                    y += DrawText(g, data.TicketNumber, FontOf(numberPoints, FontStyle.Bold), center, y, contentWidth, noWrap) + 4f;
                 }
-                y += DrawText(g, data.TicketNumber, FontOf(numberSize, FontStyle.Bold), center, y, width, centerFormat) + 2f;
 
-                g.DrawLine(dashed, x, y, x + width, y);
-                y += 10f;
-
-                y += DrawText(g, "PLEASE WAIT FOR YOUR TURN", FontOf(9f, FontStyle.Bold), center, y, width, centerFormat) + 2f;
-
-                g.DrawLine(dashed, x, y, x + width, y);
-                y += 10f;
-
-                y += DrawText(g, data.DateTimeText, FontOf(8f, FontStyle.Regular), center, y, width, centerFormat);
-                y += DrawText(g, "RATE YOUR VISIT", FontOf(8f, FontStyle.Bold), center, y, width, centerFormat) + 1f;
-                y += DrawTextShrinking(g, data.FeedbackUrl, 7f, center, y, width, centerFormat) + 4f;
-                y += DrawText(g, "Thank you for your patience", FontOf(7f, FontStyle.Regular), center, y, width, centerFormat) + 8f;
-
-                if (logo != null)
+                // 4. Please be patient and wait for your turn.
+                if (config.PrintWaitMessage && !string.IsNullOrEmpty(config.WaitMessage))
                 {
-                    float logoHeight = 90f;
-                    float logoWidth = logo.Width * (logoHeight / logo.Height);
-                    if (logoWidth > width)
+                    using (Font message = FontOf(8.5f, FontStyle.Bold))
                     {
-                        logoWidth = width;
-                        logoHeight = logo.Height * (width / logo.Width);
+                        SizeF size = g.MeasureString(config.WaitMessage, message, new SizeF(contentWidth, 5000f), wrapFormat);
+                        g.DrawString(config.WaitMessage, message, Brushes.Black,
+                            new RectangleF(left + padding, y, contentWidth, size.Height + 2f), wrapFormat);
+                        y += size.Height + 6f;
                     }
-                    g.DrawImage(logo, center - logoWidth / 2f, y, logoWidth, logoHeight);
-                    y += logoHeight + 8f;
                 }
 
-                g.DrawLine(thick, x, y, x + width, y);
-                y += 14f;
-            }
+                // 5. Optional extra lines.
+                if (config.PrintCategory && !string.IsNullOrEmpty(data.ServiceName))
+                {
+                    y += DrawText(g, data.ServiceName.ToUpperInvariant(), FontOf(8f, FontStyle.Regular),
+                        center, y, contentWidth, centerFormat) + 4f;
+                }
+                if (config.PrintFeedback && !string.IsNullOrEmpty(data.FeedbackUrl))
+                {
+                    y += DrawText(g, "RATE YOUR VISIT", FontOf(7.5f, FontStyle.Bold), center, y, contentWidth, centerFormat);
+                    y += DrawTextShrinking(g, data.FeedbackUrl, 6.5f, center, y, contentWidth, centerFormat) + 4f;
+                }
 
-            if (logo != null)
-            {
-                logo.Dispose();
+                // 6. AlgoriSync footnote: small logo + small footer text.
+                if (config.PrintFooter)
+                {
+                    y += 4f;
+                    brandLogo = LoadImage(KioskConfig.LogoPath);
+                    if (brandLogo != null)
+                    {
+                        float logoHeight = 30f;
+                        float logoWidth = brandLogo.Width * (logoHeight / brandLogo.Height);
+                        if (logoWidth > contentWidth)
+                        {
+                            logoWidth = contentWidth;
+                            logoHeight = brandLogo.Height * (logoWidth / brandLogo.Width);
+                        }
+                        g.DrawImage(brandLogo, center - logoWidth / 2f, y, logoWidth, logoHeight);
+                        y += logoHeight + 3f;
+                    }
+                    if (!string.IsNullOrEmpty(config.FooterText))
+                    {
+                        y += DrawText(g, config.FooterText, FontOf(6.5f, FontStyle.Regular),
+                            center, y, contentWidth, centerFormat) + 2f;
+                    }
+                }
+
+                y += 8f;
             }
-            centerFormat.Dispose();
+            finally
+            {
+                if (clientLogo != null)
+                {
+                    clientLogo.Dispose();
+                }
+                if (brandLogo != null)
+                {
+                    brandLogo.Dispose();
+                }
+                centerFormat.Dispose();
+                wrapFormat.Dispose();
+            }
             return y;
         }
 
@@ -448,14 +516,21 @@ namespace EqmsKiosk
                 throw new InvalidOperationException("No printer selected.");
             }
 
+            RawPrinterHelper.SendBytes(printer, BuildEscPos(config, data));
+        }
+
+        /// <summary>Raw ESC/POS command stream for one ticket (used by --diagnose too).</summary>
+        public static byte[] BuildEscPos(KioskConfig config, ReceiptData data)
+        {
             int textWidth = config.PaperWidthMm <= 58 ? 32 : 48;
+            int dotsPerLine = config.PaperWidthMm <= 58 ? 384 : 576;
             List<byte> bytes = new List<byte>();
             bytes.AddRange(new byte[] { 0x1B, 0x40 });          // ESC @ initialise
             bytes.AddRange(new byte[] { 0x1B, 0x61, 0x01 });    // centre
 
             if (config.PrintLogo)
             {
-                byte[] logo = PackEscPosLogo(KioskConfig.LogoPath, 384);
+                byte[] logo = PackEscPosLogo(config.ResolveClientLogoPath(), dotsPerLine);
                 if (logo != null)
                 {
                     bytes.AddRange(logo);
@@ -463,36 +538,75 @@ namespace EqmsKiosk
                 }
             }
 
-            bytes.AddRange(AsciiBytes(new string('=', textWidth) + "\n"));
-            AppendBold(bytes, true);
-            bytes.AddRange(AsciiBytes("ELECTRONIC QUEUE\n"));
-            bytes.AddRange(AsciiBytes("MANAGEMENT SYSTEM\n"));
-            AppendBold(bytes, false);
-            bytes.AddRange(AsciiBytes("AlgoriSync\n"));
-            bytes.AddRange(AsciiBytes(new string('-', textWidth) + "\n"));
-            bytes.AddRange(AsciiBytes("YOUR TICKET NUMBER\n"));
+            if (config.PrintDateTime)
+            {
+                // Time left, date right, in the small printer font (font B).
+                int narrowWidth = config.PaperWidthMm <= 58 ? 42 : 64;
+                string time = FormatTime(data.When);
+                string date = FormatDate(data.When);
+                int gap = narrowWidth - time.Length - date.Length;
+                if (gap < 1)
+                {
+                    gap = 1;
+                }
+                bytes.AddRange(new byte[] { 0x1B, 0x61, 0x00 });   // left
+                bytes.AddRange(new byte[] { 0x1B, 0x4D, 0x01 });   // font B (small)
+                bytes.AddRange(AsciiBytes(time + new string(' ', gap) + date + "\n"));
+                bytes.AddRange(new byte[] { 0x1B, 0x4D, 0x00 });   // font A
+                bytes.AddRange(new byte[] { 0x1B, 0x61, 0x01 });   // centre
+                bytes.AddRange(AsciiBytes("\n"));
+            }
 
             AppendDoubleSize(bytes, true);
+            AppendBold(bytes, true);
             bytes.AddRange(AsciiBytes(data.TicketNumber + "\n"));
+            AppendBold(bytes, false);
             AppendDoubleSize(bytes, false);
+            bytes.AddRange(AsciiBytes("\n"));
 
-            bytes.AddRange(AsciiBytes(new string('-', textWidth) + "\n"));
-            AppendBold(bytes, true);
-            bytes.AddRange(AsciiBytes("PLEASE WAIT FOR YOUR TURN\n"));
-            AppendBold(bytes, false);
-            bytes.AddRange(AsciiBytes(new string('-', textWidth) + "\n"));
-            bytes.AddRange(AsciiBytes(data.DateTimeText + "\n"));
-            AppendBold(bytes, true);
-            bytes.AddRange(AsciiBytes("RATE YOUR VISIT\n"));
-            AppendBold(bytes, false);
-            bytes.AddRange(AsciiBytes(WrapHard(data.FeedbackUrl, textWidth)));
-            bytes.AddRange(AsciiBytes("\nThank you for your patience\n"));
-            bytes.AddRange(AsciiBytes(new string('=', textWidth) + "\n"));
+            if (config.PrintWaitMessage && !string.IsNullOrEmpty(config.WaitMessage))
+            {
+                AppendBold(bytes, true);
+                bytes.AddRange(AsciiBytes(WrapHard(config.WaitMessage, textWidth) + "\n"));
+                AppendBold(bytes, false);
+            }
+
+            if (config.PrintCategory && !string.IsNullOrEmpty(data.ServiceName))
+            {
+                bytes.AddRange(AsciiBytes(data.ServiceName.ToUpperInvariant() + "\n"));
+            }
+
+            if (config.PrintFeedback && !string.IsNullOrEmpty(data.FeedbackUrl))
+            {
+                bytes.AddRange(AsciiBytes("\n"));
+                AppendBold(bytes, true);
+                bytes.AddRange(AsciiBytes("RATE YOUR VISIT\n"));
+                AppendBold(bytes, false);
+                bytes.AddRange(AsciiBytes(WrapHard(data.FeedbackUrl, textWidth)));
+                bytes.AddRange(AsciiBytes("\n"));
+            }
+
+            if (config.PrintFooter)
+            {
+                bytes.AddRange(AsciiBytes("\n"));
+                byte[] brand = PackEscPosLogo(KioskConfig.LogoPath, Math.Min(dotsPerLine, 192));
+                if (brand != null)
+                {
+                    bytes.AddRange(brand);
+                    bytes.AddRange(AsciiBytes("\n"));
+                }
+                if (!string.IsNullOrEmpty(config.FooterText))
+                {
+                    bytes.AddRange(new byte[] { 0x1B, 0x4D, 0x01 });   // font B (small)
+                    bytes.AddRange(AsciiBytes(WrapHard(config.FooterText, textWidth + 12) + "\n"));
+                    bytes.AddRange(new byte[] { 0x1B, 0x4D, 0x00 });   // font A
+                }
+            }
 
             bytes.AddRange(new byte[] { 0x1B, 0x64, 0x04 });    // feed 4 lines
             bytes.AddRange(new byte[] { 0x1D, 0x56, 0x42, 0x00 }); // full cut
 
-            RawPrinterHelper.SendBytes(printer, bytes.ToArray());
+            return bytes.ToArray();
         }
 
         private static void AppendBold(List<byte> bytes, bool bold)
@@ -539,15 +653,16 @@ namespace EqmsKiosk
 
         private static byte[] PackEscPosLogo(string path, int maxWidthDots)
         {
-            if (!File.Exists(path))
-            {
-                return null;
-            }
             try
             {
-                using (Image image = Image.FromFile(path))
+                // Trim the empty border, then scale to the full printable width.
+                using (Image image = ImageTools.LoadTrimmed(path, 238))
                 {
-                    int width = Math.Min(maxWidthDots, image.Width);
+                    if (image == null)
+                    {
+                        return null;
+                    }
+                    int width = Math.Max(1, maxWidthDots);
                     int height = Math.Max(1, (int)Math.Round(image.Height * (width / (double)image.Width)));
                     using (Bitmap bitmap = new Bitmap(width, height))
                     {
