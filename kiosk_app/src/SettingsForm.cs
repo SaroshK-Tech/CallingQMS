@@ -10,6 +10,9 @@ namespace EqmsKiosk
     {
         private readonly KioskConfig _config;
         private readonly Panel _content = new Panel();
+        private readonly OnScreenKeyboard _keyboard = new OnScreenKeyboard();
+        private readonly Button _keyboardButton = new Button();
+        private readonly ToolTip _keyboardTip = new ToolTip();
 
         private readonly TextBox _server = new TextBox();
         private readonly ComboBox _printers = new ComboBox();
@@ -23,6 +26,7 @@ namespace EqmsKiosk
         private readonly CheckBox _printWaitMessage = new CheckBox();
         private readonly CheckBox _printFooter = new CheckBox();
         private readonly TextBox _waitMessage = new TextBox();
+        private readonly NumericUpDown _ticketScale = new NumericUpDown();
         private readonly TextBox _footerText = new TextBox();
         private readonly NumericUpDown _tapCount = new NumericUpDown();
         private readonly NumericUpDown _tapWindow = new NumericUpDown();
@@ -172,7 +176,7 @@ namespace EqmsKiosk
             _printWaitMessage.Checked = config.PrintWaitMessage;
             receiptGroup.Controls.Add(_printWaitMessage);
 
-            _printFooter.Text = "AlgoriSync footer";
+            _printFooter.Text = "AlgoriSync logo";
             _printFooter.Location = new Point(200, 50);
             _printFooter.Size = new Size(180, 24);
             _printFooter.Checked = config.PrintFooter;
@@ -189,17 +193,36 @@ namespace EqmsKiosk
             _waitMessage.Text = config.WaitMessage;
             receiptGroup.Controls.Add(_waitMessage);
 
-            Label footerLabel = new Label();
-            footerLabel.Text = "Footer text";
-            footerLabel.Location = new Point(14, 116);
-            footerLabel.Size = new Size(70, 20);
-            receiptGroup.Controls.Add(footerLabel);
+            Label scaleLabel = new Label();
+            scaleLabel.Text = "Ticket number size";
+            scaleLabel.Location = new Point(14, 120);
+            scaleLabel.Size = new Size(130, 20);
+            receiptGroup.Controls.Add(scaleLabel);
 
-            _footerText.Location = new Point(90, 112);
-            _footerText.Size = new Size(484, 26);
-            _footerText.Text = config.FooterText;
-            receiptGroup.Controls.Add(_footerText);
+            _ticketScale.Location = new Point(150, 116);
+            _ticketScale.Size = new Size(80, 26);
+            _ticketScale.Minimum = 50;
+            _ticketScale.Maximum = 400;
+            _ticketScale.Increment = 10;
+            _ticketScale.Value = Math.Min(400, Math.Max(50, config.TicketNumberScale));
+            receiptGroup.Controls.Add(_ticketScale);
+
+            Label scaleHint = new Label();
+            scaleHint.Text = "% (100 = default, higher = bigger)";
+            scaleHint.ForeColor = Color.Gray;
+            scaleHint.Font = new Font("Segoe UI", 8.5f);
+            scaleHint.Location = new Point(240, 121);
+            scaleHint.Size = new Size(330, 18);
+            receiptGroup.Controls.Add(scaleHint);
             y += 170;
+
+            AddLabel("Screen footer text", labelX, y + 4);
+            _footerText.Location = new Point(controlX, y);
+            _footerText.Size = new Size(controlWidth, 26);
+            _footerText.Text = config.FooterText;
+            _content.Controls.Add(_footerText);
+            AddHint("under the AlgoriSync logo on the kiosk screen", controlX, y + 29, 440);
+            y += 58;
 
             AddLabel("Secret tap code", labelX, y + 4);
             _tapCount.Location = new Point(controlX, y);
@@ -288,6 +311,15 @@ namespace EqmsKiosk
 
             y += 134;
 
+            // Touch screen support: every free-text field feeds the docked
+            // on-screen keyboard, so no physical keyboard is needed.
+            ListenForKeyboard(_server);
+            ListenForKeyboard(_clientLogo);
+            ListenForKeyboard(_waitMessage);
+            ListenForKeyboard(_footerText);
+            ListenForKeyboard(_pin);
+            _keyboard.Target = _server;
+
             Panel actions = new Panel();
             actions.Dock = DockStyle.Bottom;
             actions.Height = 54;
@@ -298,6 +330,14 @@ namespace EqmsKiosk
             testPrint.Size = new Size(120, 34);
             testPrint.Click += OnTestPrint;
             actions.Controls.Add(testPrint);
+
+            _keyboardButton.Text = "Keyboard";
+            _keyboardButton.Location = new Point(148, 10);
+            _keyboardButton.Size = new Size(110, 34);
+            _keyboardButton.Click += delegate { ToggleKeyboard(); };
+            actions.Controls.Add(_keyboardButton);
+
+            _keyboardTip.SetToolTip(_keyboardButton, "Show an on-screen keyboard for touch screens");
 
             Button save = new Button();
             save.Text = "Save";
@@ -322,7 +362,13 @@ namespace EqmsKiosk
             _content.AutoScrollMinSize = new Size(0, y + 8);
             _content.Dock = DockStyle.Fill;
             _content.BackColor = Color.White;
+
+            _keyboard.Dock = DockStyle.Bottom;
+            _keyboard.Height = 276;
+            _keyboard.Visible = false;
+
             Controls.Add(_content);
+            Controls.Add(_keyboard);
             Controls.Add(actions);
 
             int wantedHeight = y + actions.Height + 8;
@@ -412,6 +458,49 @@ namespace EqmsKiosk
             return label;
         }
 
+        /// <summary>Points the on-screen keyboard at a text field whenever it is focused.</summary>
+        private void ListenForKeyboard(TextBox box)
+        {
+            box.Enter += delegate
+            {
+                _keyboard.Target = box;
+                if (_keyboard.Visible)
+                {
+                    try
+                    {
+                        _content.ScrollControlIntoView(box);
+                    }
+                    catch
+                    {
+                        // scrolling is cosmetic only
+                    }
+                }
+            };
+        }
+
+        private void ToggleKeyboard()
+        {
+            _keyboard.Visible = !_keyboard.Visible;
+            _keyboardButton.Text = _keyboard.Visible ? "Hide keys" : "Keyboard";
+            if (_keyboard.Visible && _keyboard.Target != null)
+            {
+                TextBox target = _keyboard.Target;
+                try
+                {
+                    _content.ScrollControlIntoView(target);
+                }
+                catch
+                {
+                    // scrolling is cosmetic only
+                }
+                target.Focus();
+                // Refocusing a field can leave its whole text selected; start at
+                // the end so the first key press appends instead of replacing.
+                target.SelectionStart = target.TextLength;
+                target.SelectionLength = 0;
+            }
+        }
+
         private void UpdateShellStatus()
         {
             string shell = ShellManager.CurrentShell();
@@ -441,6 +530,7 @@ namespace EqmsKiosk
             probe.PrintFooter = _printFooter.Checked;
             probe.WaitMessage = _waitMessage.Text.Trim();
             probe.FooterText = _footerText.Text.Trim();
+            probe.TicketNumberScale = (int)_ticketScale.Value;
 
             Cursor previous = Cursor;
             Cursor = Cursors.WaitCursor;
@@ -505,6 +595,7 @@ namespace EqmsKiosk
             _config.PrintFooter = _printFooter.Checked;
             _config.WaitMessage = _waitMessage.Text.Trim().Length == 0 ? "Please be patient and wait for your turn" : _waitMessage.Text.Trim();
             _config.FooterText = _footerText.Text.Trim();
+            _config.TicketNumberScale = (int)_ticketScale.Value;
             _config.SecretTapCount = (int)_tapCount.Value;
             _config.SecretTapWindowMs = (int)_tapWindow.Value * 1000;
             _config.SecretPin = _pin.Text.Trim();

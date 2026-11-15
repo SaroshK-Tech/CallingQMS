@@ -18,7 +18,8 @@ kiosk_app/
    ├─ Program.cs             # entry point, command-line modes, crash log
    ├─ KioskForm.cs           # full-screen kiosk UI, tap code, popup, Ctrl+Shift+F12 hotkey
    ├─ SettingsForm.cs        # technician settings (server, printer, PIN, shell install)
-   ├─ UnlockForm.cs          # PIN prompt after the secret tap code
+   ├─ OnScreenKeyboard.cs    # touch keyboard docked in the settings dialog
+   ├─ UnlockForm.cs          # touch PIN numpad shown after the secret tap code
    ├─ UnlockPanelForm.cs     # small "service mode" window shown while unlocked
    ├─ KioskApi.cs            # JSON client for /api/services/ and /api/generate/
    ├─ ReceiptPrinter.cs      # GDI + ESC/POS printing, PNG receipt preview
@@ -87,6 +88,26 @@ as the shell, where the current directory is `C:\Windows\System32`).
 The EXE is not committed to git (`dist/` is ignored); build it on the machine that will
 run it, or copy the whole `dist` folder together with the EXE.
 
+If the compile fails with
+
+```
+error CS0016: Could not write to output file '...\dist\EQMS-Kiosk.exe' -- 'Access is denied.'
+```
+
+an antivirus (Avast, etc.) is blocking that exact file path/name — the folder is writable,
+only `dist\EQMS-Kiosk.exe` is refused. Either clear the block / add an exclusion for
+`kiosk_app\dist`, or build under a different name:
+
+```bat
+set EQMS_EXE_NAME=EQMS-Kiosk-App.exe
+build.bat
+```
+
+Everything except `install_as_shell.bat` / `uninstall_shell.bat` (which hard-code the
+default name) is name-agnostic: autostart and shell mode store
+`Application.ExecutablePath`. Use the **Install as shell** buttons in the settings dialog
+with a renamed EXE.
+
 ## First start and configuration
 
 The first start (no `kiosk_app.ini` next to the EXE) opens the settings window instead
@@ -107,9 +128,10 @@ Settings are stored in `kiosk_app.ini` **next to the EXE**:
 | `PrintCategory` | `False` | Print the category name under the ticket number |
 | `PrintFeedback` | `False` | Print the feedback heading + link |
 | `PrintWaitMessage` | `True` | Print the wait message under the ticket number |
-| `PrintFooter` | `True` | Print the AlgoriSync logo + footer text |
+| `PrintFooter` | `True` | Print the AlgoriSync logo at the bottom of the receipt |
 | `WaitMessage` | `Please be patient and wait for your turn` | Text of the wait line |
-| `FooterText` | `Powered by AlgoriSync` | Small footer line under the AlgoriSync logo |
+| `FooterText` | `Powered by AlgoriSync` | Text under the AlgoriSync logo on the **kiosk screen** (not printed) |
+| `TicketNumberScale` | `150` | Printed ticket number size as a percentage of the default (`50`–`400`; ESC/POS snaps to whole magnifications, up to 8x) |
 | `SecretTapCount` | `5` | Taps on the logo needed to unlock service mode |
 | `SecretTapWindowMs` | `3000` | Taps must happen inside this window (ms) |
 | `SecretPin` | `2468` | PIN asked after the tap code (**change it before deployment**) |
@@ -120,7 +142,23 @@ Settings are stored in `kiosk_app.ini` **next to the EXE**:
 The same file can be edited by hand (INI format, `;` starts a comment) or from
 **service mode → Settings**, which also validates the URL and shows the two shell
 buttons. Handy to pre-stage a machine: write `kiosk_app.ini`, copy it next to the EXE,
-and the app starts straight into the kiosk screen.
+and the app starts straight into the kiosk screen. On a touch-only PC, press
+**Keyboard** in the settings bottom bar to dock the on-screen keyboard — see
+[Touch screens](#touch-screens).
+
+### Switching between 58 mm and 80 mm paper
+
+Three equivalent ways, whichever is handiest:
+
+* **Settings window** — **Paper width** drop-down (`80 mm (receipt)` / `58 mm (receipt)`).
+* **Command line** — `EQMS-Kiosk.exe --paper 58` (or `--paper 80`) saves the width and
+  exits. Combine it with a test print to check the new roll straight away:
+  `EQMS-Kiosk.exe --paper 58 --print-test`.
+* **INI file** — set `PaperWidthMm=58` or `PaperWidthMm=80` in `kiosk_app.ini`.
+
+Any value other than 58 or 80 is snapped to the nearer one, so a typo cannot produce a
+clipped receipt. The receipt layout is identical on both sizes; the ticket number,
+fonts and logos simply scale to the paper width.
 
 ## Day-to-day use
 
@@ -137,8 +175,10 @@ and the app starts straight into the kiosk screen.
 Two ways in:
 
 1. **Secret tap code** – tap the logo **5 times within 3 seconds** (both values are
-   configurable), then type the PIN (`2468` by default). The taps must land on the logo
-   or the padding around it, not on a category tile.
+   configurable), then enter the PIN (`2468` by default). The PIN screen shows a large
+   **on-screen numpad** (1–9, 0, Clear, Back, Unlock) for touch screens; a physical
+   keyboard still works at the same time. The taps must land on the logo or the padding
+   around it, not on a category tile.
 2. **Keyboard** – `Ctrl+Shift+F12` anywhere on the kiosk screen.
 
 The kiosk minimises and a small **EQMS Kiosk – service mode** window opens:
@@ -155,6 +195,20 @@ The kiosk minimises and a small **EQMS Kiosk – service mode** window opens:
 Anything that leaves service mode (closing the panel, **Lock kiosk now**) puts the kiosk
 back to full screen. The tap counter and PIN are only active while locked.
 
+### Touch screens
+
+Every screen a technician has to type on is touch-only friendly — no physical keyboard
+and no Windows soft keyboard needed (which also matters when the kiosk is the shell and
+`osk.exe` may not start):
+
+* the PIN prompt is a large numpad with a masked display (`*` per digit),
+* the settings dialog has a **Keyboard** button in its bottom bar that docks a full
+  on-screen keyboard (letters, digits, `. : / - _ @ ;`, Space, Back, Clear, `ABC`/`abc`
+  case toggle) into the dialog. It types into the field that had focus last — Server
+  URL, Client logo path, Wait text, Footer text or Service PIN — and the action bar,
+  Save/Cancel and the receipt toggles stay reachable above it. **Hide keys** docks it
+  away again; the kiosk does not remember the state between restarts.
+
 ## Receipt layout
 
 The receipt is built from blocks, top to bottom; every block can be switched off in
@@ -164,17 +218,24 @@ configuration choice, not a code change:
 | # | Block | Toggle |
 |---|-------|--------|
 | 1 | Client logo, **full paper width** (empty border trimmed so the artwork fills 58/80 mm) | `PrintLogo` |
-| 2 | Small-font row: **time `HH:MM:SS AM/PM` on the left, date `DD-MMM-YYYY` on the right** | `PrintDateTime` |
-| 3 | **Ticket number**, centred, auto-sized to fill the width | always printed |
-| 4 | *Please be patient and wait for your turn* (editable `WaitMessage`) | `PrintWaitMessage` |
+| 2 | Small-font row: **date `DD-MMM-YYYY` on the left, time `HH:MM:SS AM/PM` on the right** | `PrintDateTime` |
+| 3 | **Ticket number**, centred, sized by `TicketNumberScale` (auto-shrinks to fit the width) | always printed |
+| 4 | *Please be patient and wait for your turn* (editable `WaitMessage`, wrapped on word boundaries) | `PrintWaitMessage` |
 | 5 | Category name | `PrintCategory` |
 | 6 | Feedback heading + link | `PrintFeedback` (off by default) |
-| 7 | AlgoriSync logo + footer text (`FooterText`, smaller font) | `PrintFooter` |
+| 7 | AlgoriSync logo (about a third of the paper width) | `PrintFooter` |
 
-Both engines render the same order: GDI draws it directly (used for the PNG preview),
-ESC/POS emits the same blocks as raw commands with a rasterised logo. `--diagnose`
-writes `receipt_preview.png` **and** reports the size of the generated ESC/POS stream
-without printing anything, so the layout can be checked on a PC with no printer.
+Both engines render the same layout in the same order. GDI draws it directly and applies
+a page transform so the slip prints rotated 180° (client logo at the bottom, AlgoriSync
+logo at the top); ESC/POS renders the identical layout into a receipt-dot bitmap, rotates
+that bitmap in software and sends it as short `GS v 0` bands — the printers' own
+upside-down command rotates images but leaves characters upright on many clones.
+Two details keep a full-width 80 mm ticket quick: blank gaps between blocks go out as
+`ESC J` paper feeds instead of blank dot lines, and the image is sent in 64-row bands so
+the printer starts before the whole image has arrived. `--diagnose` writes
+`receipt_preview.png` exactly as the ESC/POS engine prints it **and** reports the size of
+the generated ESC/POS stream without printing anything, so the layout can be checked on a
+PC with no printer.
 
 ## Printing
 
@@ -185,7 +246,7 @@ dialog ever appears.
 |------|-------------|--------------|
 | `Auto` *(default)* | Recommended | Reads the printer driver name from the spooler registry; thermal receipt drivers (EPSON `TM-`, `receipt`, `thermal`, `bixolon`, `star`, `xprinter`, …) get ESC/POS, everything else gets GDI |
 | `Gdi` | Any Windows printer (laser, inkjet, PDF, label) | The receipt is drawn with GDI at `PaperWidthMm` and sent through the normal print queue — WYSIWYG, works with any driver |
-| `EscPos` | Epson/Bixolon/Star compatible thermal printers | Raw ESC/POS bytes (`ESC @`, bold, double size, rasterised logo, `GS V` auto-cut) written straight to the spooler |
+| `EscPos` | Epson/Bixolon/Star compatible thermal printers | Raw ESC/POS bytes (`ESC @`, the receipt as banded `GS v 0` rasters with `ESC J` feeds for the blank gaps, `GS V` auto-cut) written straight to the spooler |
 
 If the preferred engine throws, the other one is tried automatically, and a failure in
 both only produces an on-screen banner — a broken printer never blocks ticket
@@ -195,9 +256,9 @@ dispensing.
 receipt step reports `Print failed: …`. Install/select the receipt printer in service
 mode before going live. Use **Test print** to verify the engine and paper width.
 
-`--diagnose` renders the exact GDI receipt to `receipt_preview.png` without touching a
-printer, which is handy for checking layout on a machine that has no receipt printer
-attached.
+`--diagnose` renders the receipt exactly as the ESC/POS engine prints it (rotated 180°)
+to `receipt_preview.png` without touching a printer, which is handy for checking layout
+on a machine that has no receipt printer attached.
 
 ## Automatic start
 
@@ -263,6 +324,7 @@ right-click the EXE → *Properties* → *Unblock*). That prompt never appears a
 | *(none)* | Start the kiosk (first run opens settings) |
 | `--config` | Open the settings window, then start the kiosk |
 | `--server http://IP:8000` | Set and save the server URL, then start the kiosk |
+| `--paper 58` / `--paper 80` | Set and save the receipt paper width (`58mm`/`80mm` also accepted). Alone it confirms and exits; with `--print-test` it prints the test receipt on that roll |
 | `--print-test` | Print a sample receipt and exit |
 | `--diagnose` | Write `kiosk_diagnose.txt` (server reachability, categories, printers, shell state, receipt options), render `receipt_preview.png` and smoke-test the ESC/POS stream; print nothing |
 | `--install-shell` | Make this EXE the Windows shell (elevates via UAC) |
@@ -278,7 +340,7 @@ tap code instead of starting another window.
 | `kiosk_app.ini` | next to the EXE | All settings |
 | `kiosk_app_error.log` | next to the EXE | Stack trace if the app hits an unexpected error (also shown in a dialog) |
 | `kiosk_diagnose.txt` | next to the EXE | `--diagnose` report |
-| `receipt_preview.png` | next to the EXE | `--diagnose` render of the GDI receipt |
+| `receipt_preview.png` | next to the EXE | `--diagnose` render of the printed receipt (rotated 180°) |
 
 ## Troubleshooting
 
@@ -289,6 +351,7 @@ tap code instead of starting another window.
 | `Ticket failed: …` | Server rejected `POST /api/generate/` (inactive category, DB error). The message comes from the server. |
 | `Print failed: …` | No printer selected/installed, printer offline, or wrong engine. Service mode → select printer → **Test print**. |
 | Receipt is cut off or too small | Wrong `PaperWidthMm` (80 vs 58) or engine; try `Gdi` for non-Epson printers. |
+| 80 mm tickets print slowly | Thermal printers print images (logo + text as dots) slower than plain text, and an 80 mm slip carries ~50 % more dots per line. The app already prints blank gaps as fast paper feeds and streams the image in 64-row bands (`ReceiptPrinter.RasterBandRows`). If it is still slow, raise the printer's own speed in its driver/settings, check the cable (a USB-serial adapter stuck at 9600 baud is very slow) or try `PrintMode=Gdi`. |
 | Client logo missing on screen/receipt | `ClientLogo` path is wrong or the file was moved; pick it again in settings (the screen falls back to the bundled AlgoriSync logo, the receipt just omits it). |
 | Date/time or wait text missing on the receipt | The matching block is switched off in **Receipt – what to print** (`PrintDateTime`, `PrintWaitMessage`). |
 | Tap code does nothing | Taps must be on the logo and inside the configured window; or the app is already in service mode. `Ctrl+Shift+F12` always works. |

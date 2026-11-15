@@ -20,6 +20,7 @@ eqms/           # Django project settings
 core/           # Shared models, admin config
 accounts/       # Login/logout, user management
 kiosk/          # Ticket generation kiosk screen
+kiosk_app/      # Standalone Windows kiosk dispenser EXE (C#, silent printing, shell mode)
 counter/        # Counter dashboard, WebSocket consumers
 display/        # Full display board (1:3 calls:ads ratio)
 esp32_display/  # ESP32 + P10 (HUB12) counter display firmware
@@ -32,9 +33,13 @@ templates/      # All HTML templates
 | Path | Description |
 |------|-------------|
 | `/` | Kiosk screen (public, ticket generation) |
+| `/api/services/` | Active categories + branding (JSON, used by the standalone kiosk EXE) |
+| `/api/generate/` | Dispense a ticket (POST JSON `service_id`, also used by the EXE) |
 | `/accounts/login/` | Counter user login |
 | `/accounts/` | Dashboard redirect |
 | `/counter/dashboard/` | Counter control panel (requires login) |
+| `/counter/api/state/` | Dashboard state (JSON, polled by the page) |
+| `/counter/api/action/` | Dashboard actions over HTTP (fallback when the WebSocket is unavailable) |
 | `/counter/display/<id>/` | Single counter display |
 | `/display/` | Full display board |
 | `/display/api/counter/<id>/` | Current call for one counter (JSON, used by the ESP32 panel) |
@@ -69,6 +74,9 @@ python -m venv .venv
 
 # Create superuser
 .venv\Scripts\python manage.py createsuperuser
+
+# Build the standalone Windows kiosk dispenser EXE (kiosk_app\dist\EQMS-Kiosk.exe)
+kiosk_app\build.bat
 ```
 
 ## Deployment on a LAN / different IPs
@@ -137,11 +145,72 @@ browser's single counter display.
 - Full wiring, flashing, setup, panel sizing and troubleshooting:
   `esp32_display/README.md`.
 
+## Standalone Kiosk Dispenser (`kiosk_app/`)
+
+Native WinForms EXE that replaces the browser kiosk page on a Windows kiosk PC:
+full-screen category tiles, silent receipt printing, no prompts, and optional
+startup as the Windows shell.
+
+- **Build**: `kiosk_app\build.bat` → `dist\EQMS-Kiosk.exe`, compiled with the
+  .NET Framework `csc.exe` (no SDK/VS/NuGet). `dist/` and `kiosk_app.ini` are
+  git-ignored; build on the target PC.
+- **Talks to**: `GET /api/services/` (categories + branding, polled every
+  `PollSeconds`) and `POST /api/generate/` (dispense). No other dependency.
+- **Branding**: the screen shows the client logo at the top (`ClientLogo` setting,
+  file picker in settings; empty = bundled AlgoriSync logo) over the title and
+  "Take your ticket", and the AlgoriSync logo + `FooterText` at the bottom. The same
+  client logo heads the receipt.
+- **Receipt**: block layout top→bottom — client logo at 100 % of the 58/80 mm paper
+  width, one small row with `DD-MMM-YYYY` date (left) + time (right), the ticket
+  number (GDI sizes it to span the receipt width, scaled by `TicketNumberScale`),
+  wait message (`WaitMessage`, wrapped on word boundaries so a line never splits
+  mid-word), optional category/feedback blocks, and the AlgoriSync
+  logo only (footer text is kiosk-screen only, never printed). The whole receipt is
+  rotated **180° (upside down)**, so the client logo lands at the bottom of the slip and
+  the AlgoriSync logo at the top: GDI applies a 180° transform around the page centre,
+  while the ESC/POS engine renders the same GDI layout (same fonts and block sizes, via
+  `DrawGdiReceipt`'s `fontScale`) into a monochrome bitmap, rotates that bitmap 180° in
+  software and sends it as banded `GS v 0` blocks — the printer's own upside-down command
+  `ESC { 1` rotates raster images but leaves characters upright on many clones, which
+  produced mixed results. To keep a full-width 80 mm ticket quick, blank gaps between
+  blocks are sent as `ESC J` paper feeds (much faster than blank dot lines) and the
+  image goes out in short bands (`RasterBandRows`, 64 rows) so printing starts before
+  the whole image has arrived. A plain-text stream (`BuildEscPosText`) is used only if the
+  raster cannot be rendered. Each block has a toggle
+  (`PrintLogo`, `PrintDateTime`, `PrintCategory`, `PrintFeedback`,
+  `PrintWaitMessage`, `PrintFooter`) in the settings dialog; both the GDI and ESC/POS
+  engines render the same order.
+- **Printing**: silent, via `StandardPrintController`. `PrintMode=Auto` picks
+  ESC/POS raw for thermal receipt drivers (EPSON TM-, receipt, thermal, bixolon,
+  star, xprinter…) and GDI for anything else; a failed engine falls back to the
+  other, a double failure only shows a banner (ticket is still dispensed).
+- **Service mode**: logo tapped `SecretTapCount` (default 5) times within
+  `SecretTapWindowMs` (3000) + `SecretPin` (default `2468`), or `Ctrl+Shift+F12`
+  (`RegisterHotKey` — deliberately not a `WH_KEYBOARD_LL` hook, which antivirus
+  engines flag). Unlocking minimises the kiosk and starts `explorer.exe` when the
+  app is the shell; closing the panel re-locks.
+- **Autostart**: Run-key checkbox in settings, or
+  `install_as_shell.bat` / `uninstall_shell.bat` (and the same buttons in
+  settings) set `Winlogon\Shell` to the EXE, saving the previous value under
+  `HKLM\SOFTWARE\EQMS\Kiosk`. Needs admin; the EXE self-elevates via UAC.
+- **CLI**: `--config`, `--server URL`, `--paper 58|80` (saves `PaperWidthMm`; alone it
+  confirms and exits, with `--print-test` it prints a test on that roll),
+  `--print-test`, `--diagnose` (writes
+  `kiosk_diagnose.txt` + `receipt_preview.png`, smoke-tests the ESC/POS stream),
+  `--install-shell`, `--restore-shell`.
+- **Config/state files** live next to the EXE (`kiosk_app.ini`,
+  `kiosk_app_error.log`), resolved from the executable path because the working
+  directory is `C:\Windows\System32` in shell mode.
+- Deployment, printer modes, shell recovery and troubleshooting:
+  `kiosk_app/README.md`.
+
 ## Models
 
 - **Service**: Ticket category (A=General, B=VIP, …). `is_usual=True` means the
   category is callable at every active counter; otherwise it is exceptional and only
-  callable at the counters linked through `CounterService`
+  callable at the counters linked through `CounterService`. `display_name` is the text
+  printed on the kiosk buttons (falls back to `name` via `Service.button_label`);
+  `prefix` is only the ticket-number serial and is never shown as a button label
 - **Counter**: Physical counter/station
 - **CounterService**: Links counters to services with sequence order (admin routing)
 - **Ticket**: Generated ticket with number, status, current counter, `no_show_count`;
@@ -161,7 +230,8 @@ browser's single counter display.
 
 ## Key Features
 
-1. **Kiosk**: Brand screen with one button per active category (admin-defined), ticket
+1. **Kiosk**: Brand screen with one button per active category (admin-defined, the
+   button shows the category name/`display_name`, not the serial prefix), ticket
    popup + silent receipt with the public feedback URL
 2. **Display Board**: cash-counter card + three fixed station rows (Blood Collection, X-ray, Physical Examination), auto-refresh via WebSocket; ads are admin/API only; no-show calls are removed
 3. **Counter Control Panel**: three columns — waiting queue (dispensing time, `No show` badge), called clients (time on station), and the active client with a live timer and `No Show` / `Done & Next` / `Recall`
@@ -171,6 +241,7 @@ browser's single counter display.
 7. **Single Counter Display**: Shows current ticket for waiting area
 8. **Same-day only**: Waiting lists, display board, and selection show only today's tickets (no back-dates, regardless of status)
 9. **ESP32 P10 Counter Display**: physical single-color P10/HUB12 panel per counter; shows the called ticket in realtime over `ws/counter-display/<id>/`, with a config button that opens a Wi-Fi setup portal (network/password, server, counter, font size, brightness)
+10. **Standalone Kiosk EXE** (`kiosk_app/`): native Windows dispenser that replaces the browser kiosk — full-screen tiles from `/api/services/`, client logo on the screen + receipt, configurable receipt blocks, ticket printing with no dialog (GDI or ESC/POS), secret tap code + PIN for service mode (touch-friendly: on-screen PIN numpad, and a docked on-screen keyboard in the settings dialog), and autostart as the Windows shell; see `kiosk_app/README.md`
 
 ## Setup Notes
 
@@ -184,6 +255,14 @@ browser's single counter display.
 
 - Queue rules live in `core/queueing.py`; the dashboard page, `/counter/api/state/`
   and the WebSocket consumer all go through it (single source of truth)
+- Dashboard actions live in `counter/actions.py`, shared by `DashboardConsumer` and
+  `POST /counter/api/action/` (the page falls back to HTTP when its WebSocket is not
+  open). A rejected action answers with an `action_error` payload whose `message` the
+  dashboard shows as a banner — never silent no-ops
+- "Today" always means `queueing.is_today()` / `local_date()` (local `TIME_ZONE`), never
+  `created_at.date()`: timestamps are stored in UTC, so a plain `.date()` is the UTC
+  date and every ticket dispensed before the UTC offset (00:00–05:00 in Asia/Karachi)
+  would look like yesterday
 - WebSocket consumers in `counter/consumers.py`
 - Real-time updates broadcast to all connected clients (`all_dashboards`, `display_board`)
 - Audio playback in `static/js/main.js` via AudioAnnouncer class; call/recall announcements are triggered server-side

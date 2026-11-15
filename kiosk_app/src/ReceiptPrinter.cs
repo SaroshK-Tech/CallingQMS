@@ -2,9 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Drawing.Printing;
 using System.Drawing.Text;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace EqmsKiosk
@@ -24,17 +26,19 @@ namespace EqmsKiosk
     ///  * <b>GDI</b>   - any Windows printer (inkjet, laser, PDF, label printer),
     ///                   rendered at a custom receipt paper size.
     ///  * <b>ESC/POS</b> - Epson/Bixolon/Star style thermal receipt printers, sent
-    ///                   as raw bytes with a rasterised logo and an auto-cut.
+    ///                   as raw bytes: the receipt is rendered to a bitmap and sent
+    ///                   as a <c>GS v 0</c> raster image with an auto-cut.
     ///
     /// In <c>Auto</c> mode the printer driver name is inspected and ESC/POS is
     /// preferred for known thermal receipt drivers.
     ///
-    /// Layout (each block can be switched off in service mode):
+    /// Layout (each block can be switched off in service mode), then the whole
+    /// receipt is rotated 180 degrees (upside down):
     ///   client logo  (100 % of the paper width)
-    ///   time (left) ............ date (right)
-    ///   TICKET NUMBER (big, centred)
+    ///   DD-MMM-YYYY date (left) ............ time (right)
+    ///   TICKET NUMBER (big, centred, size set by TicketNumberScale)
     ///   please be patient and wait for your turn
-    ///   AlgoriSync logo + footer text (footnote size)
+    ///   AlgoriSync logo (footnote size)
     /// </summary>
     internal static class ReceiptPrinter
     {
@@ -102,25 +106,16 @@ namespace EqmsKiosk
             Print(config, data);
         }
 
-        /// <summary>Renders the GDI receipt to a PNG (used by --diagnose).</summary>
+        /// <summary>
+        /// Renders the receipt exactly as the ESC/POS engine prints it (rotated 180°)
+        /// to a PNG (used by --diagnose).
+        /// </summary>
         public static void SavePreview(KioskConfig config, ReceiptData data, string path)
         {
-            int width = MmToUnits(config.PaperWidthMm);
-            float height = MeasureGdiHeight(config, data, width);
-            const int scale = 3;
-            int pixelWidth = width * scale;
-            int pixelHeight = Math.Max(1, (int)Math.Ceiling(height) * scale);
-
-            using (Bitmap bitmap = new Bitmap(pixelWidth, pixelHeight))
+            int dotWidth = config.PaperWidthMm <= 58 ? 384 : 576;
+            using (Bitmap bitmap = RenderReceiptBitmap(config, data, dotWidth))
             {
-                bitmap.SetResolution(100, 100);
-                using (Graphics graphics = Graphics.FromImage(bitmap))
-                {
-                    graphics.ScaleTransform(scale, scale);
-                    graphics.FillRectangle(Brushes.White, 0, 0, width, height);
-                    DrawGdiReceipt(graphics, new RectangleF(0, 0, width, height), config, data);
-                }
-                bitmap.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+                bitmap.Save(path, ImageFormat.Png);
             }
         }
 
@@ -258,6 +253,10 @@ namespace EqmsKiosk
                 document.PrintPage += delegate(object sender, PrintPageEventArgs e)
                 {
                     e.Graphics.FillRectangle(Brushes.White, e.PageBounds);
+                    // Rotate the whole receipt 180 degrees (upside down).
+                    e.Graphics.TranslateTransform(e.PageBounds.Width / 2f, e.PageBounds.Height / 2f);
+                    e.Graphics.RotateTransform(180f);
+                    e.Graphics.TranslateTransform(-e.PageBounds.Width / 2f, -e.PageBounds.Height / 2f);
                     DrawGdiReceipt(e.Graphics, new RectangleF(0, 0, e.PageBounds.Width, e.PageBounds.Height), config, data);
                     e.HasMorePages = false;
                     painted = true;
@@ -302,8 +301,12 @@ namespace EqmsKiosk
             }
         }
 
-        /// <summary>Draws the receipt and returns the Y position after the last line.</summary>
-        private static float DrawGdiReceipt(Graphics g, RectangleF area, KioskConfig config, ReceiptData data)
+        /// <summary>
+        /// Draws the receipt and returns the Y position after the last line.
+        /// <paramref name="fontScale"/> enlarges every font so the same layout can be
+        /// rendered into a receipt-dot bitmap (used by the ESC/POS raster path).
+        /// </summary>
+        private static float DrawGdiReceipt(Graphics g, RectangleF area, KioskConfig config, ReceiptData data, float fontScale = 1f)
         {
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
@@ -312,10 +315,10 @@ namespace EqmsKiosk
 
             float left = area.X;
             float width = area.Width;
-            float padding = Math.Max(4f, width * 0.025f);
+            float padding = Math.Max(4f * fontScale, width * 0.025f);
             float contentWidth = width - padding * 2f;
             float center = left + width / 2f;
-            float y = area.Y + 6f;
+            float y = area.Y + 6f * fontScale;
 
             StringFormat centerFormat = new StringFormat();
             centerFormat.Alignment = StringAlignment.Center;
@@ -346,34 +349,50 @@ namespace EqmsKiosk
                         logoWidth = clientLogo.Width * (logoHeight / clientLogo.Height);
                     }
                     g.DrawImage(clientLogo, left + (width - logoWidth) / 2f, y, logoWidth, logoHeight);
-                    y += logoHeight + 8f;
+                    y += logoHeight + 8f * fontScale;
                 }
 
-                // 2. Time on the left, date on the right, in a small font.
+                // 2. Date on the left, time on the right, in one line, in a small font.
                 if (config.PrintDateTime)
                 {
-                    using (Font small = FontOf(7.5f, FontStyle.Regular))
+                    float totalWidth = contentWidth - padding * 2f;
+                    float dateWidth = totalWidth / 2f;
+                    float timeWidth = totalWidth / 2f;
+
+                    // Grow the row while both halves still fit, so it reads well on
+                    // 58 mm and 80 mm paper without wrapping "PM" to the next line.
+                    float rowPoints = 14f * fontScale;
+                    while (rowPoints > 6f * fontScale)
+                    {
+                        using (Font probe = FontOf(rowPoints, FontStyle.Regular))
+                        {
+                            if (g.MeasureString(FormatDate(data.When), probe).Width <= dateWidth &&
+                                g.MeasureString(FormatTime(data.When), probe).Width <= timeWidth)
+                            {
+                                break;
+                            }
+                        }
+                        rowPoints -= 0.5f * fontScale;
+                    }
+
+                    using (Font small = FontOf(rowPoints, FontStyle.Regular))
                     {
                         float rowHeight = small.GetHeight(g);
-                        using (StringFormat leftFormat = new StringFormat())
-                        using (StringFormat rightFormat = new StringFormat())
-                        {
-                            leftFormat.Alignment = StringAlignment.Near;
-                            leftFormat.FormatFlags = StringFormatFlags.NoWrap;
-                            rightFormat.Alignment = StringAlignment.Far;
-                            rightFormat.FormatFlags = StringFormatFlags.NoWrap;
-                            g.DrawString(FormatTime(data.When), small, Brushes.Black,
-                                new RectangleF(left + padding, y, contentWidth, rowHeight), leftFormat);
-                            g.DrawString(FormatDate(data.When), small, Brushes.Black,
-                                new RectangleF(left + padding, y, contentWidth, rowHeight), rightFormat);
-                        }
-                        y += rowHeight + 6f;
+                        // Draw date on the left side
+                        g.DrawString(FormatDate(data.When), small, Brushes.Black,
+                            new RectangleF(left + padding, y, dateWidth, rowHeight));
+                        // Draw time on the right side, starting after date + padding
+                        g.DrawString(FormatTime(data.When), small, Brushes.Black,
+                            new RectangleF(left + padding + dateWidth, y, timeWidth, rowHeight));
+                        y += rowHeight + 6f * fontScale;
                     }
                 }
 
-                // 3. Ticket number: full width, as tall as it needs to be.
+                // 3. Ticket number: full width of receipt, scales with TicketNumberScale setting.
+                //    The ticket number always spans the full receipt width.
                 float baseWidth = MmToUnits(80);
-                float numberPoints = Math.Max(18f, 46f * (width / baseWidth));
+                float sizeScale = Math.Max(0.5f, config.TicketNumberScale / 100f);
+                float numberPoints = Math.Max(18f, 46f * (width / baseWidth) * sizeScale);
                 using (StringFormat noWrap = new StringFormat())
                 {
                     noWrap.Alignment = StringAlignment.Center;
@@ -382,66 +401,58 @@ namespace EqmsKiosk
                     {
                         using (Font probe = FontOf(numberPoints, FontStyle.Bold))
                         {
-                            SizeF measured = g.MeasureString(data.TicketNumber, probe, new SizeF(contentWidth, 5000f), noWrap);
-                            if (measured.Width <= contentWidth)
+                            SizeF measured = g.MeasureString(data.TicketNumber, probe, new SizeF(width, 5000f), noWrap);
+                            if (measured.Width <= width)
                             {
                                 break;
                             }
                         }
                         numberPoints -= 2f;
                     }
-                    y += DrawText(g, data.TicketNumber, FontOf(numberPoints, FontStyle.Bold), center, y, contentWidth, noWrap) + 4f;
+                    y += DrawText(g, data.TicketNumber, FontOf(numberPoints, FontStyle.Bold), center, y, width, noWrap) + 4f * fontScale;
                 }
 
                 // 4. Please be patient and wait for your turn.
                 if (config.PrintWaitMessage && !string.IsNullOrEmpty(config.WaitMessage))
                 {
-                    using (Font message = FontOf(8.5f, FontStyle.Bold))
+                    using (Font message = FontOf(13f * fontScale, FontStyle.Bold))
                     {
                         SizeF size = g.MeasureString(config.WaitMessage, message, new SizeF(contentWidth, 5000f), wrapFormat);
                         g.DrawString(config.WaitMessage, message, Brushes.Black,
-                            new RectangleF(left + padding, y, contentWidth, size.Height + 2f), wrapFormat);
-                        y += size.Height + 6f;
+                            new RectangleF(left + padding, y, contentWidth, size.Height + 2f * fontScale), wrapFormat);
+                        y += size.Height + 6f * fontScale;
                     }
                 }
 
                 // 5. Optional extra lines.
                 if (config.PrintCategory && !string.IsNullOrEmpty(data.ServiceName))
                 {
-                    y += DrawText(g, data.ServiceName.ToUpperInvariant(), FontOf(8f, FontStyle.Regular),
-                        center, y, contentWidth, centerFormat) + 4f;
+                    y += DrawText(g, data.ServiceName.ToUpperInvariant(), FontOf(11f * fontScale, FontStyle.Regular),
+                        center, y, contentWidth, centerFormat) + 4f * fontScale;
                 }
                 if (config.PrintFeedback && !string.IsNullOrEmpty(data.FeedbackUrl))
                 {
-                    y += DrawText(g, "RATE YOUR VISIT", FontOf(7.5f, FontStyle.Bold), center, y, contentWidth, centerFormat);
-                    y += DrawTextShrinking(g, data.FeedbackUrl, 6.5f, center, y, contentWidth, centerFormat) + 4f;
+                    y += DrawText(g, "RATE YOUR VISIT", FontOf(10f * fontScale, FontStyle.Bold), center, y, contentWidth, centerFormat);
+                    y += DrawTextShrinking(g, data.FeedbackUrl, 9f * fontScale, center, y, contentWidth, centerFormat) + 4f * fontScale;
                 }
 
-                // 6. AlgoriSync footnote: small logo + small footer text.
+                // 6. AlgoriSync footnote: small logo only.
                 if (config.PrintFooter)
                 {
-                    y += 4f;
+                    y += 4f * fontScale;
                     brandLogo = LoadImage(KioskConfig.LogoPath);
                     if (brandLogo != null)
                     {
-                        float logoHeight = 30f;
-                        float logoWidth = brandLogo.Width * (logoHeight / brandLogo.Height);
-                        if (logoWidth > contentWidth)
-                        {
-                            logoWidth = contentWidth;
-                            logoHeight = brandLogo.Height * (logoWidth / brandLogo.Width);
-                        }
+                        // Sized by width (about a third of the paper), like the old
+                        // text stream's 192-dot footer logo, so it stays readable.
+                        float logoWidth = Math.Min(contentWidth, width * 0.33f);
+                        float logoHeight = brandLogo.Height * (logoWidth / brandLogo.Width);
                         g.DrawImage(brandLogo, center - logoWidth / 2f, y, logoWidth, logoHeight);
-                        y += logoHeight + 3f;
-                    }
-                    if (!string.IsNullOrEmpty(config.FooterText))
-                    {
-                        y += DrawText(g, config.FooterText, FontOf(6.5f, FontStyle.Regular),
-                            center, y, contentWidth, centerFormat) + 2f;
+                        y += logoHeight + 3f * fontScale;
                     }
                 }
 
-                y += 8f;
+                y += 8f * fontScale;
             }
             finally
             {
@@ -519,8 +530,305 @@ namespace EqmsKiosk
             RawPrinterHelper.SendBytes(printer, BuildEscPos(config, data));
         }
 
+        private static string WrapWords(string text, int maxWidth)
+        {
+            if (string.IsNullOrEmpty(text) || maxWidth <= 0)
+                return text;
+
+            var lines = new List<string>();
+            foreach (var paragraph in text.Replace("\r\n", "\n").Split('\n'))
+            {
+                var words = paragraph.Split(' ');
+                var currentLine = "";
+
+                foreach (var word in words)
+                {
+                    if (currentLine.Length == 0)
+                    {
+                        currentLine = word;
+                    }
+                    else if (currentLine.Length + 1 + word.Length <= maxWidth)
+                    {
+                        currentLine += " " + word;
+                    }
+                    else
+                    {
+                        lines.Add(currentLine);
+                        currentLine = word;
+                    }
+                }
+
+                lines.Add(currentLine);
+            }
+
+            return string.Join("\n", lines);
+        }
+
         /// <summary>Raw ESC/POS command stream for one ticket (used by --diagnose too).</summary>
         public static byte[] BuildEscPos(KioskConfig config, ReceiptData data)
+        {
+            int dotsPerLine = config.PaperWidthMm <= 58 ? 384 : 576;
+
+            try
+            {
+                byte[] raster = BuildRasterReceipt(config, data, dotsPerLine);
+                if (raster != null)
+                {
+                    List<byte> bytes = new List<byte>();
+                    bytes.AddRange(new byte[] { 0x1B, 0x40 });          // ESC @ initialise
+                    bytes.AddRange(new byte[] { 0x1B, 0x55, 0x00 });    // ESC U 0: bidirectional (fast)
+                    bytes.AddRange(raster);
+                    bytes.AddRange(AsciiBytes("\n"));
+                    bytes.AddRange(new byte[] { 0x1B, 0x64, 0x04 });     // feed 4 lines
+                    bytes.AddRange(new byte[] { 0x1D, 0x56, 0x42, 0x00 }); // full cut
+                    return bytes.ToArray();
+                }
+            }
+            catch
+            {
+                // fall through to the plain-text stream below
+            }
+
+            return BuildEscPosText(config, data);
+        }
+
+        /// <summary>
+        /// Renders the receipt with the GDI layout into a receipt-dot bitmap and rotates
+        /// it 180° in software. Software rotation keeps text and logos consistent - the
+        /// printer's own upside-down mode rotates raster images but leaves characters
+        /// upright on many clones. The caller disposes the bitmap.
+        /// </summary>
+        private static Bitmap RenderReceiptBitmap(KioskConfig config, ReceiptData data, int dotWidth)
+        {
+            // The layout works in 100-per-inch units, fonts in points at 96 dpi:
+            // scale them so the printed slip keeps the same proportions on the paper.
+            float unitsWidth = MmToUnits(config.PaperWidthMm);
+            float fontScale = (dotWidth / unitsWidth) * (100f / 96f);
+            int maxHeight = Math.Max(dotWidth * 4, 2048);
+
+            using (Bitmap canvas = new Bitmap(dotWidth, maxHeight))
+            {
+                // 96 dpi keeps the fontScale maths exact regardless of Windows scaling.
+                canvas.SetResolution(96f, 96f);
+                float contentHeight;
+                using (Graphics g = Graphics.FromImage(canvas))
+                {
+                    g.Clear(Color.White);
+                    contentHeight = DrawGdiReceipt(
+                        g, new RectangleF(0, 0, dotWidth, maxHeight), config, data, fontScale);
+                }
+
+                int height = (int)Math.Ceiling(contentHeight) + 4;
+                if (height < 1)
+                {
+                    height = 1;
+                }
+                if (height > maxHeight)
+                {
+                    height = maxHeight;
+                }
+
+                Bitmap page = new Bitmap(dotWidth, height);
+                try
+                {
+                    page.SetResolution(96f, 96f);
+                    using (Graphics pageGraphics = Graphics.FromImage(page))
+                    {
+                        pageGraphics.Clear(Color.White);
+                        pageGraphics.DrawImage(canvas,
+                            new Rectangle(0, 0, dotWidth, height),
+                            0, 0, dotWidth, height, GraphicsUnit.Pixel);
+                    }
+
+                    page.RotateFlip(RotateFlipType.Rotate180FlipNone);
+                    return page;
+                }
+                catch
+                {
+                    page.Dispose();
+                    throw;
+                }
+            }
+        }
+
+        /// <summary>Renders the receipt and returns the ESC/POS raster commands.</summary>
+        private static byte[] BuildRasterReceipt(KioskConfig config, ReceiptData data, int dotsPerLine)
+        {
+            using (Bitmap page = RenderReceiptBitmap(config, data, dotsPerLine))
+            {
+                List<byte> raster = new List<byte>();
+                AppendEscPosRaster(raster, page);
+                return raster.ToArray();
+            }
+        }
+
+        /// <summary>Rows per <c>GS v 0</c> block. Small blocks start printing sooner.</summary>
+        private const int RasterBandRows = 64;
+
+        /// <summary>
+        /// Blank rows at least this tall (1.5 mm) between receipt blocks are printed
+        /// as a paper feed instead: feeding is much faster than sending and printing
+        /// blank dot lines, which is what makes a full-width 80 mm ticket feel slow
+        /// on a thermal printer.
+        /// </summary>
+        private const int RasterFeedRows = 12;
+
+        /// <summary>
+        /// Appends the receipt bitmap as ESC/POS raster data: blank gaps become paper
+        /// feeds, the rest is sent in short <c>GS v 0</c> bands so the printer starts
+        /// before the whole image has arrived.
+        /// </summary>
+        private static void AppendEscPosRaster(List<byte> bytes, Bitmap bitmap)
+        {
+            int bytesPerRow;
+            byte[] rows = PackRasterRows(bitmap, out bytesPerRow);
+            int height = rows.Length / bytesPerRow;
+            bool[] blank = new bool[height];
+            for (int row = 0; row < height; row++)
+            {
+                blank[row] = RowIsBlank(rows, row, bytesPerRow);
+            }
+
+            int index = 0;
+            while (index < height)
+            {
+                int gap = blank[index] ? BlankRows(blank, index) : 0;
+                if (gap >= RasterFeedRows)
+                {
+                    FeedDots(bytes, gap);
+                    index += gap;
+                    continue;
+                }
+
+                int start = index;
+                int end = index;
+                while (end < height && end - start < RasterBandRows)
+                {
+                    if (blank[end] && BlankRows(blank, end) >= RasterFeedRows)
+                    {
+                        break;
+                    }
+                    end++;
+                }
+                if (end <= start)
+                {
+                    break;
+                }
+
+                WriteRasterBand(bytes, rows, bytesPerRow, start, end - start);
+                index = end;
+            }
+        }
+
+        /// <summary>Packs the bitmap into 1-bit rows (1 = black).</summary>
+        private static byte[] PackRasterRows(Bitmap bitmap, out int bytesPerRow)
+        {
+            int width = bitmap.Width;
+            int height = bitmap.Height;
+            bytesPerRow = (width + 7) / 8;
+            byte[] rows = new byte[bytesPerRow * height];
+
+            BitmapData data = bitmap.LockBits(new Rectangle(0, 0, width, height),
+                ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                int stride = Math.Abs(data.Stride);
+                byte[] pixels = new byte[stride * height];
+                Marshal.Copy(data.Scan0, pixels, 0, pixels.Length);
+
+                for (int row = 0; row < height; row++)
+                {
+                    int sourceRow = data.Stride < 0 ? (height - 1 - row) : row;
+                    int rowStart = sourceRow * stride;
+                    int target = row * bytesPerRow;
+                    for (int block = 0; block < bytesPerRow; block++)
+                    {
+                        int value = 0;
+                        for (int bit = 0; bit < 8; bit++)
+                        {
+                            int px = block * 8 + bit;
+                            if (px >= width)
+                            {
+                                continue;
+                            }
+                            int offset = rowStart + px * 4;
+                            int luminance = (pixels[offset + 2] * 299 + pixels[offset + 1] * 587 + pixels[offset] * 114) / 1000;
+                            if (luminance < 160)
+                            {
+                                value |= 1 << (7 - bit);
+                            }
+                        }
+                        rows[target + block] = (byte)value;
+                    }
+                }
+            }
+            finally
+            {
+                bitmap.UnlockBits(data);
+            }
+
+            return rows;
+        }
+
+        private static bool RowIsBlank(byte[] rows, int row, int bytesPerRow)
+        {
+            int offset = row * bytesPerRow;
+            for (int i = 0; i < bytesPerRow; i++)
+            {
+                if (rows[offset + i] != 0)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private static int BlankRows(bool[] blank, int start)
+        {
+            int count = 0;
+            while (start + count < blank.Length && blank[start + count])
+            {
+                count++;
+            }
+            return count;
+        }
+
+        /// <summary><c>ESC J n</c> - print and feed n dot lines (no ink).</summary>
+        private static void FeedDots(List<byte> bytes, int dots)
+        {
+            while (dots > 0)
+            {
+                int chunk = Math.Min(255, dots);
+                bytes.Add(0x1B);
+                bytes.Add(0x4A);
+                bytes.Add((byte)chunk);
+                dots -= chunk;
+            }
+        }
+
+        /// <summary>One <c>GS v 0</c> block for <paramref name="rowCount"/> rows.</summary>
+        private static void WriteRasterBand(List<byte> bytes, byte[] rows, int bytesPerRow,
+            int startRow, int rowCount)
+        {
+            bytes.Add(0x1D); // GS v 0
+            bytes.Add(0x76);
+            bytes.Add(0x30);
+            bytes.Add(0x00);
+            bytes.Add((byte)(bytesPerRow & 0xFF));
+            bytes.Add((byte)((bytesPerRow >> 8) & 0xFF));
+            bytes.Add((byte)(rowCount & 0xFF));
+            bytes.Add((byte)((rowCount >> 8) & 0xFF));
+
+            byte[] band = new byte[rowCount * bytesPerRow];
+            Array.Copy(rows, startRow * bytesPerRow, band, 0, band.Length);
+            bytes.AddRange(band);
+        }
+
+        /// <summary>
+        /// Plain text ESC/POS stream, used only when the raster receipt cannot be
+        /// rendered.  Printed in normal orientation (the raster path handles rotation).
+        /// </summary>
+        private static byte[] BuildEscPosText(KioskConfig config, ReceiptData data)
         {
             int textWidth = config.PaperWidthMm <= 58 ? 32 : 48;
             int dotsPerLine = config.PaperWidthMm <= 58 ? 384 : 576;
@@ -540,34 +848,46 @@ namespace EqmsKiosk
 
             if (config.PrintDateTime)
             {
-                // Time left, date right, in the small printer font (font B).
+                // Date left, time right, in one line, in the small printer font (font B).
                 int narrowWidth = config.PaperWidthMm <= 58 ? 42 : 64;
-                string time = FormatTime(data.When);
                 string date = FormatDate(data.When);
-                int gap = narrowWidth - time.Length - date.Length;
-                if (gap < 1)
-                {
-                    gap = 1;
-                }
+                string time = FormatTime(data.When);
+                // Use fixed positioning: date takes first half, time takes second half
+                int dateChars = (narrowWidth / 2) - 1;
+                int timeChars = narrowWidth - dateChars;
+                string datePortion = date.Length > dateChars ? date.Substring(0, dateChars) : date.PadRight(dateChars);
+                string timePortion = time.Length > timeChars ? time.Substring(0, timeChars) : time.PadRight(timeChars);
+                // Ensure we don't exceed narrowWidth
+                int actualChars = Math.Min(narrowWidth, dateChars + timeChars);
                 bytes.AddRange(new byte[] { 0x1B, 0x61, 0x00 });   // left
                 bytes.AddRange(new byte[] { 0x1B, 0x4D, 0x01 });   // font B (small)
-                bytes.AddRange(AsciiBytes(time + new string(' ', gap) + date + "\n"));
-                bytes.AddRange(new byte[] { 0x1B, 0x4D, 0x00 });   // font A
+                bytes.AddRange(AsciiBytes(date.PadRight(dateChars) + new string(' ', Math.Max(0, narrowWidth - dateChars - timeChars)) + time.PadRight(timeChars)));
+                // Trim to exact narrowWidth by taking only first actualChars
+                string trimmed = (new string(' ', Math.Max(0, narrowWidth))).Substring(0, actualChars);
+                bytes.AddRange(AsciiBytes(trimmed + "\n"));
                 bytes.AddRange(new byte[] { 0x1B, 0x61, 0x01 });   // centre
-                bytes.AddRange(AsciiBytes("\n"));
+                //bytes.AddRange(AsciiBytes("\n"));
             }
 
-            AppendDoubleSize(bytes, true);
+            AppendSize(bytes, TicketNumberMagnification(config));
             AppendBold(bytes, true);
             bytes.AddRange(AsciiBytes(data.TicketNumber + "\n"));
             AppendBold(bytes, false);
-            AppendDoubleSize(bytes, false);
+            AppendSize(bytes, 1);
             bytes.AddRange(AsciiBytes("\n"));
+
+            // if (config.PrintWaitMessage && !string.IsNullOrEmpty(config.WaitMessage))
+            // {
+            //     AppendBold(bytes, true);
+            //     bytes.AddRange(AsciiBytes(WrapHard(config.WaitMessage, textWidth)));
+            //     AppendBold(bytes, false);
+            // }
 
             if (config.PrintWaitMessage && !string.IsNullOrEmpty(config.WaitMessage))
             {
                 AppendBold(bytes, true);
-                bytes.AddRange(AsciiBytes(WrapHard(config.WaitMessage, textWidth) + "\n"));
+                int boldWidth = Math.Max(1, textWidth - 2); // Adjust for wider bold characters
+                bytes.AddRange(AsciiBytes(WrapWords(config.WaitMessage, boldWidth)));
                 AppendBold(bytes, false);
             }
 
@@ -595,12 +915,6 @@ namespace EqmsKiosk
                     bytes.AddRange(brand);
                     bytes.AddRange(AsciiBytes("\n"));
                 }
-                if (!string.IsNullOrEmpty(config.FooterText))
-                {
-                    bytes.AddRange(new byte[] { 0x1B, 0x4D, 0x01 });   // font B (small)
-                    bytes.AddRange(AsciiBytes(WrapHard(config.FooterText, textWidth + 12) + "\n"));
-                    bytes.AddRange(new byte[] { 0x1B, 0x4D, 0x00 });   // font A
-                }
             }
 
             bytes.AddRange(new byte[] { 0x1B, 0x64, 0x04 });    // feed 4 lines
@@ -609,14 +923,44 @@ namespace EqmsKiosk
             return bytes.ToArray();
         }
 
+        /// <summary>
+        /// ESC/POS character magnification for the ticket number, derived from
+        /// <c>TicketNumberScale</c> (100 % = double size, 50 % = normal, up to
+        /// 8x on printers that support it).
+        /// </summary>
+        private static int TicketNumberMagnification(KioskConfig config)
+        {
+            int magnification = (int)Math.Round(config.TicketNumberScale / 50.0);
+            if (magnification < 1)
+            {
+                magnification = 1;
+            }
+            if (magnification > 8)
+            {
+                magnification = 8;
+            }
+            return magnification;
+        }
+
         private static void AppendBold(List<byte> bytes, bool bold)
         {
             bytes.AddRange(new byte[] { 0x1B, 0x45, (byte)(bold ? 1 : 0) });
         }
 
-        private static void AppendDoubleSize(List<byte> bytes, bool big)
+        /// <summary>GS ! n: width and height magnification, 1x (n=0x00) to 8x.</summary>
+        private static void AppendSize(List<byte> bytes, int magnification)
         {
-            bytes.AddRange(new byte[] { 0x1D, 0x21, (byte)(big ? 0x11 : 0x00) });
+            int mag = magnification;
+            if (mag < 1)
+            {
+                mag = 1;
+            }
+            if (mag > 8)
+            {
+                mag = 8;
+            }
+            int value = ((mag - 1) << 4) | (mag - 1);
+            bytes.AddRange(new byte[] { 0x1D, 0x21, (byte)value });
         }
 
         private static byte[] AsciiBytes(string text)

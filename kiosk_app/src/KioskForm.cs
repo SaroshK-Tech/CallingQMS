@@ -788,11 +788,15 @@ namespace EqmsKiosk
             int rows = (int)Math.Ceiling(count / (float)columns);
             float gap = 20f * u;
             float maxWidth = w * 0.90f;
-            float tileWidth = Math.Min(340f * u, (maxWidth - (columns - 1) * gap) / columns);
-            float tileHeight = Math.Min(185f * u, (available - (rows - 1) * gap) / rows);
-            if (tileHeight < 95f * u)
+
+            // Buttons take the free area between header and footer: with one or two
+            // categories they grow into big, easy-to-hit "take a ticket" buttons
+            // instead of staying at their old fixed size.
+            float tileWidth = Math.Min(560f * u, (maxWidth - (columns - 1) * gap) / columns);
+            float tileHeight = Math.Min(320f * u, (available - (rows - 1) * gap) / rows);
+            if (tileHeight < 110f * u)
             {
-                tileHeight = 95f * u;
+                tileHeight = 110f * u;
             }
             float gridWidth = columns * tileWidth + (columns - 1) * gap;
             float gridHeight = rows * tileHeight + (rows - 1) * gap;
@@ -845,7 +849,7 @@ namespace EqmsKiosk
 
             float maxWidth = rect.Width - 30f * u;
             float maxHeight = rect.Height - 28f * u;
-            float startSize = Math.Min(48f * u, maxHeight * 0.62f);
+            float startSize = Math.Min(60f * u, maxHeight * 0.55f);
             using (Font labelFont = FitTileFont(g, label, maxWidth, maxHeight, startSize))
             using (SolidBrush labelBrush = new SolidBrush(Color.White))
             using (StringFormat labelFormat = new StringFormat())

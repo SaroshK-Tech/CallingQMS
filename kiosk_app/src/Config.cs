@@ -24,9 +24,10 @@ namespace EqmsKiosk
         public bool PrintCategory = false;         // category name under the ticket number
         public bool PrintFeedback = false;         // "rate your visit" link
         public bool PrintWaitMessage = true;       // "please be patient ..." line
-        public bool PrintFooter = true;            // AlgoriSync logo + footer text at the bottom
+        public bool PrintFooter = true;            // AlgoriSync logo at the bottom of the receipt
         public string WaitMessage = "Please be patient and wait for your turn";
-        public string FooterText = "Powered by AlgoriSync";
+        public string FooterText = "Powered by AlgoriSync";  // kiosk screen only (not printed)
+        public int TicketNumberScale = 100;        // printed ticket number width, % of the receipt width (100 = full width)
         public int SecretTapCount = 5;
         public int SecretTapWindowMs = 3000;
         public string SecretPin = "2468";
@@ -138,7 +139,7 @@ namespace EqmsKiosk
                     PrinterName = value;
                     break;
                 case "paperwidthmm":
-                    PaperWidthMm = ParseInt(value, PaperWidthMm);
+                    PaperWidthMm = NormalizePaperWidth(ParseInt(value, PaperWidthMm));
                     break;
                 case "printmode":
                     PrintMode = value;
@@ -170,6 +171,9 @@ namespace EqmsKiosk
                 case "footertext":
                     FooterText = value;
                     break;
+                case "ticketnumberscale":
+                    TicketNumberScale = Clamp(ParseInt(value, TicketNumberScale), 20, 100);
+                    break;
                 case "secrettapcount":
                     SecretTapCount = Clamp(ParseInt(value, SecretTapCount), 2, 20);
                     break;
@@ -194,6 +198,7 @@ namespace EqmsKiosk
         public void Save()
         {
             ServerUrl = NormalizeServerUrl(ServerUrl);
+            PaperWidthMm = NormalizePaperWidth(PaperWidthMm);
             StringBuilder builder = new StringBuilder();
             builder.AppendLine("; EQMS standalone kiosk dispenser");
             builder.AppendLine("; Edit with the in-app service mode (tap the logo " + SecretTapCount + " times).");
@@ -211,6 +216,7 @@ namespace EqmsKiosk
             builder.AppendLine("PrintFooter=" + PrintFooter);
             builder.AppendLine("WaitMessage=" + WaitMessage);
             builder.AppendLine("FooterText=" + FooterText);
+            builder.AppendLine("TicketNumberScale=" + TicketNumberScale.ToString(CultureInfo.InvariantCulture));
             builder.AppendLine("SecretTapCount=" + SecretTapCount.ToString(CultureInfo.InvariantCulture));
             builder.AppendLine("SecretTapWindowMs=" + SecretTapWindowMs.ToString(CultureInfo.InvariantCulture));
             builder.AppendLine("SecretPin=" + SecretPin);
@@ -228,6 +234,12 @@ namespace EqmsKiosk
                 return parsed;
             }
             return fallback;
+        }
+
+        /// <summary>Receipts come on 58 mm or 80 mm rolls; anything else snaps to the nearer one.</summary>
+        public static int NormalizePaperWidth(int millimetres)
+        {
+            return millimetres > 0 && millimetres <= 69 ? 58 : 80;
         }
 
         private static bool ParseBool(string value, bool fallback)

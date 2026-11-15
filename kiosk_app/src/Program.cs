@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -27,6 +28,34 @@ namespace EqmsKiosk
             {
                 config.ServerUrl = KioskConfig.NormalizeServerUrl(serverArgument);
                 TrySave(config);
+            }
+
+            string paperArgument = GetArgument(args, "paper");
+            if (!string.IsNullOrEmpty(paperArgument))
+            {
+                int paperWidth = ParsePaperWidth(paperArgument);
+                if (paperWidth < 0)
+                {
+                    MessageBox.Show("Unknown paper width \"" + paperArgument + "\"." + Environment.NewLine +
+                        "Use --paper 58 or --paper 80 (millimetres).", "EQMS Kiosk",
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                config.PaperWidthMm = paperWidth;
+                TrySave(config);
+
+                // "EQMS-Kiosk.exe --paper 58" on its own just switches the roll size.
+                bool onlyPaper = args.Length <= 2 &&
+                    !HasFlag(args, "config") && !HasFlag(args, "print-test") &&
+                    !HasFlag(args, "diagnose") && !HasFlag(args, "install-shell") &&
+                    !HasFlag(args, "restore-shell");
+                if (onlyPaper)
+                {
+                    MessageBox.Show("Receipt paper width set to " + paperWidth + " mm." + Environment.NewLine +
+                        "Tickets will print on " + (paperWidth == 58 ? "58 mm" : "80 mm") + " rolls.",
+                        "EQMS Kiosk", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
             }
 
             if (HasFlag(args, "install-shell"))
@@ -159,7 +188,8 @@ namespace EqmsKiosk
         /// <summary>
         /// Writes kiosk_diagnose.txt next to the EXE: server reachability, active
         /// categories, installed printers and the resolved shell mode.  Also
-        /// renders receipt_preview.png with the exact GDI receipt layout.
+        /// renders receipt_preview.png exactly as the ESC/POS engine prints it
+        /// (rotated 180°).
         /// </summary>
         private static void RunDiagnose(KioskConfig config)
         {
@@ -173,7 +203,8 @@ namespace EqmsKiosk
             report.AppendLine("Client logo  : " + (config.ClientLogo.Length == 0 ? "(none - bundled AlgoriSync logo)" : config.ClientLogo));
             report.AppendLine("Receipt      : logo=" + config.PrintLogo + " datetime=" + config.PrintDateTime +
                 " category=" + config.PrintCategory + " feedback=" + config.PrintFeedback +
-                " wait=" + config.PrintWaitMessage + " footer=" + config.PrintFooter);
+                " wait=" + config.PrintWaitMessage + " footer=" + config.PrintFooter +
+                " ticketSize=" + config.TicketNumberScale + "%");
             report.AppendLine("Secret code  : " + config.SecretTapCount + " taps within " + config.SecretTapWindowMs + " ms");
             report.AppendLine("Shell mode   : " + (ShellManager.IsInstalledAsShell() ? "kiosk (explorer replaced)" : "explorer"));
             report.AppendLine("Administrator: " + ShellManager.IsAdministrator());
@@ -255,6 +286,30 @@ namespace EqmsKiosk
                 }
             }
             return false;
+        }
+
+        /// <summary>
+        /// Accepts <c>58</c>, <c>80</c>, <c>58mm</c>, <c>80 mm</c> … and returns the
+        /// matching paper width in millimetres, or -1 when the value is unknown.
+        /// </summary>
+        private static int ParsePaperWidth(string value)
+        {
+            string text = value.Trim();
+            if (text.EndsWith("mm", StringComparison.OrdinalIgnoreCase))
+            {
+                text = text.Substring(0, text.Length - 2).Trim();
+            }
+
+            int millimetres;
+            if (!int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out millimetres))
+            {
+                return -1;
+            }
+            if (millimetres != 58 && millimetres != 80)
+            {
+                return -1;
+            }
+            return millimetres;
         }
 
         private static string GetArgument(string[] args, string name)
