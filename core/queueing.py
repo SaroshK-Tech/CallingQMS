@@ -45,6 +45,29 @@ def main_counter_ids():
     return list(main_counters().values_list('id', flat=True))
 
 
+# ---------------------------------------------------------------------------
+# "Today"
+# ---------------------------------------------------------------------------
+def local_date(moment):
+    """Date of ``moment`` in the server's timezone (``TIME_ZONE``)."""
+    if moment is None:
+        return None
+    if timezone.is_naive(moment):
+        moment = timezone.make_aware(moment)
+    return timezone.localtime(moment).date()
+
+
+def is_today(moment):
+    """True when ``moment`` is today in the server's timezone.
+
+    Timestamps are stored in UTC, so ``moment.date()`` is the *UTC* date.  For a
+    ticket dispensed at 00:30 in Asia/Karachi (UTC+5) that is yesterday, and the
+    call was rejected as ``not_today``.  Every "is this today" check must go
+    through the local date instead.
+    """
+    return local_date(moment) == timezone.localdate()
+
+
 def is_main_counter(counter):
     if counter is None:
         return False
@@ -218,7 +241,7 @@ def start_call(counter, ticket, now=None):
         return None, 'not_allowed'
     if ticket.status == Ticket.Status.CANCELLED:
         return None, 'closed'
-    if ticket.created_at.date() != timezone.localdate():
+    if not is_today(ticket.created_at):
         return None, 'not_today'
     if not is_main_counter(counter) and not released_by_main(ticket):
         return None, 'not_confirmed'

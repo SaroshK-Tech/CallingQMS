@@ -789,6 +789,79 @@ img { max-width: 100%; }
     gap: clamp(10px, 1.5vw, 22px);
 }
 
+.dash-alert {
+    flex: 0 0 auto;
+    background: #fff1f0;
+    border: 1px solid #ffb5a6;
+    border-left: 6px solid #ff4422;
+    border-radius: clamp(8px, 1.2vh, 12px);
+    padding: clamp(8px, 1.2vh, 12px) clamp(12px, 1.4vw, 18px);
+    color: #a02108;
+    font-size: clamp(12px, 1.2vw, 16px);
+    font-weight: 700;
+    box-shadow: 0 4px 14px rgba(255, 68, 34, 0.15);
+}
+
+.dash-alert[hidden] {
+    display: none;
+}
+
+.dash-confirm {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: clamp(8px, 1.2vw, 16px);
+    background: #fffbe8;
+    border: 1px solid #f4d58a;
+    border-left: 6px solid #e0a800;
+    border-radius: clamp(8px, 1.2vh, 12px);
+    padding: clamp(8px, 1.2vh, 12px) clamp(12px, 1.4vw, 18px);
+    color: #6b4d00;
+    font-size: clamp(12px, 1.2vw, 16px);
+    font-weight: 700;
+    box-shadow: 0 4px 14px rgba(224, 168, 0, 0.18);
+}
+
+.dash-confirm[hidden] {
+    display: none;
+}
+
+.dash-confirm-actions {
+    display: flex;
+    gap: 8px;
+    flex: 0 0 auto;
+}
+
+.dash-confirm-actions button {
+    border: 0;
+    border-radius: 999px;
+    padding: clamp(6px, 1vh, 10px) clamp(12px, 1.4vw, 20px);
+    font: inherit;
+    font-size: clamp(11px, 1.1vw, 15px);
+    font-weight: 800;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.dash-confirm-yes {
+    background: #e0a800;
+    color: #fff;
+}
+
+.dash-confirm-yes:hover {
+    background: #c69400;
+}
+
+.dash-confirm-no {
+    background: #eceff3;
+    color: #33475b;
+}
+
+.dash-confirm-no:hover {
+    background: #dde3ea;
+}
+
 .dash-card {
     background: #fff;
     border-radius: clamp(12px, 1.8vh, 18px);

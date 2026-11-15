@@ -1,19 +1,23 @@
+import asyncio
 import json
 
 from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncWebsocketConsumer
-from django.utils import timezone
 
-from core import queueing
+from core.audio_player import announce
+
+from . import actions
 
 
 class DashboardConsumer(AsyncWebsocketConsumer):
     """WebSocket for counter user dashboards.
 
-    Every mutation is written through :mod:`core.queueing` and then broadcast to
-    the display board and to *all* dashboards.  The dashboard that triggered the
-    action also receives the event, but it simply refetches its state, so there
-    is no risk of optimistic UI drift.
+    Every mutation is written through :mod:`core.queueing` (via
+    :mod:`counter.actions`) and then broadcast to the display board and to *all*
+    dashboards.  The dashboard that triggered the action also receives the
+    event, but it simply refetches its state, so there is no risk of optimistic
+    UI drift.  When an action is rejected the station gets an ``action_error``
+    reply instead of silence.
     """
 
     async def connect(self):
@@ -35,25 +39,19 @@ class DashboardConsumer(AsyncWebsocketConsumer):
             return
 
         action = data.get('action')
-        payloads = []
-        announcements = []
-
-        if action == 'call_ticket':
-            payloads, announcements = await self.call_ticket(data)
-        elif action == 'recall_ticket':
-            payloads, announcements = await self.recall_ticket(data)
-        elif action == 'done_ticket':
-            payloads, announcements = await self.done_ticket(data)
-        elif action == 'done_next_ticket':
-            payloads, announcements = await self.done_next_ticket(data)
-        elif action == 'no_show_ticket':
-            payloads, announcements = await self.no_show_ticket(data)
-        elif action == 'terminate_ticket':
-            payloads, announcements = await self.terminate_ticket(data)
-        elif action == 'next_ticket':
-            payloads, announcements = await self.next_ticket(data)
-        else:
+        if action not in actions.HANDLERS:
             return
+
+        # The socket's counter is authoritative: a station only ever acts on its
+        # own queue, whatever the page puts in the payload.
+        counter = await self._counter(self.counter_id)
+        if counter is None:
+            await self._reply(actions.error_payload(action, 'not_found'))
+            return
+
+        payloads, announcements, error = await perform_async(action, counter, data)
+        if error is not None:
+            await self._reply(error)
 
         for payload in payloads:
             await self._broadcast(payload)
@@ -61,18 +59,12 @@ class DashboardConsumer(AsyncWebsocketConsumer):
         for ticket_number, counter_name in announcements:
             await self._trigger_audio(ticket_number, counter_name)
 
+    async def _reply(self, payload):
+        await self.send(text_data=json.dumps(payload))
+
     async def _broadcast(self, payload):
-        await self.channel_layer.group_send(
-            'display_board',
-            {
-                'type': 'new_call' if payload['type'] == 'ticket_called' else 'ticket_update',
-                'data': payload,
-            },
-        )
-        await self.channel_layer.group_send(
-            'all_dashboards',
-            {'type': 'ticket_update', 'data': payload},
-        )
+        for group, message in actions.broadcast_messages(payload):
+            await self.channel_layer.group_send(group, message)
 
     async def ticket_update(self, event):
         await self.send(text_data=json.dumps(event['data']))
@@ -85,201 +77,19 @@ class DashboardConsumer(AsyncWebsocketConsumer):
 
     async def _trigger_audio(self, ticket_number, counter_name):
         # Fire-and-forget server-side playback (runs in a thread)
-        import asyncio
-
-        from core.audio_player import announce
-
         asyncio.get_running_loop().run_in_executor(
             None, announce, ticket_number, counter_name
         )
 
-    # -- actions ---------------------------------------------------------
-    async def call_ticket(self, data):
-        payload, announce = await self._call_ticket_db(data)
-        if payload is None:
-            return [], []
-        return [payload], [announce] if announce else []
-
-    async def recall_ticket(self, data):
-        payload = await self._recall_ticket_db(data)
-        if payload is None:
-            return [], []
-        return [payload], [(payload['ticket_number'], payload['counter_name'])]
-
-    async def done_ticket(self, data):
-        payload = await self._done_ticket_db(data)
-        return ([payload], []) if payload else ([], [])
-
-    async def done_next_ticket(self, data):
-        payloads, announce = await self._done_next_db(data)
-        return payloads, [announce] if announce else []
-
-    async def no_show_ticket(self, data):
-        payload = await self._no_show_db(data)
-        return ([payload], []) if payload else ([], [])
-
-    async def terminate_ticket(self, data):
-        payload = await self._terminate_db(data)
-        return ([payload], []) if payload else ([], [])
-
-    async def next_ticket(self, data):
-        payload = await self._next_ticket_db(data)
-        if payload is None:
-            return [], []
-        return [payload], [(payload['ticket_number'], payload['counter_name'])]
-
-    # -- database helpers ------------------------------------------------
     @database_sync_to_async
     def _counter(self, counter_id):
         from core.models import Counter
 
         return Counter.objects.filter(id=counter_id, is_active=True).first()
 
-    @database_sync_to_async
-    def _ticket(self, ticket_id):
-        from core.models import Ticket
 
-        return (
-            Ticket.objects
-            .select_related('service')
-            .filter(id=ticket_id)
-            .first()
-        )
-
-    async def _call_ticket_db(self, data):
-        counter = await self._counter(data.get('counter_id', self.counter_id))
-        ticket = await self._ticket(data.get('ticket_id'))
-        if counter is None or ticket is None:
-            return None, None
-
-        payload = await call_ticket_sync(counter, ticket)
-        if payload is None:
-            return None, None
-        if payload['type'] == 'ticket_called':
-            return payload, (payload['ticket_number'], payload['counter_name'])
-        return payload, None
-
-    async def _recall_ticket_db(self, data):
-        counter = await self._counter(self.counter_id)
-        ticket = await self._ticket(data.get('ticket_id'))
-        if counter is None or ticket is None:
-            return None
-        return await recall_ticket_sync(counter, ticket)
-
-    async def _done_ticket_db(self, data):
-        counter = await self._counter(self.counter_id)
-        ticket = await self._ticket(data.get('ticket_id'))
-        if counter is None or ticket is None:
-            return None
-        return await finish_ticket_sync(counter, ticket)
-
-    async def _done_next_db(self, data):
-        counter = await self._counter(self.counter_id)
-        ticket = await self._ticket(data.get('ticket_id'))
-        if counter is None or ticket is None:
-            return [], None
-        return await done_next_sync(counter, ticket)
-
-    async def _no_show_db(self, data):
-        counter = await self._counter(self.counter_id)
-        ticket = await self._ticket(data.get('ticket_id'))
-        if counter is None or ticket is None:
-            return None
-        return await no_show_sync(counter, ticket)
-
-    async def _terminate_db(self, data):
-        counter = await self._counter(self.counter_id)
-        ticket = await self._ticket(data.get('ticket_id'))
-        if counter is None or ticket is None:
-            return None
-        return await terminate_sync(counter, ticket)
-
-    async def _next_ticket_db(self, data):
-        counter = await self._counter(data.get('counter_id', self.counter_id))
-        if counter is None:
-            return None
-        payload = await next_ticket_sync(counter)
-        return payload
-
-
-@database_sync_to_async
-def call_ticket_sync(counter, ticket):
-    call, reason = queueing.start_call(counter, ticket)
-    if call is None:
-        return None
-    if reason == 'already':
-        return queueing.call_payload(call, 'ticket_recalled')
-    return queueing.call_payload(call, 'ticket_called')
-
-
-@database_sync_to_async
-def recall_ticket_sync(counter, ticket):
-    call = queueing.recall_call(counter, ticket)
-    if call is None:
-        return None
-    return queueing.call_payload(call, 'ticket_recalled')
-
-
-@database_sync_to_async
-def finish_ticket_sync(counter, ticket):
-    call = queueing.finish_call(counter, ticket)
-    if call is None:
-        return None
-    return queueing.call_payload(call, 'ticket_served')
-
-
-@database_sync_to_async
-def done_next_sync(counter, ticket):
-    finished, called = queueing.done_and_next(counter, ticket)
-    payloads = []
-    if finished is not None:
-        payloads.append(queueing.call_payload(finished, 'ticket_served'))
-    announce = None
-    if called is not None:
-        payload = queueing.call_payload(called, 'ticket_called')
-        payloads.append(payload)
-        announce = (payload['ticket_number'], payload['counter_name'])
-    return payloads, announce
-
-
-@database_sync_to_async
-def no_show_sync(counter, ticket):
-    call = queueing.mark_no_show(counter, ticket)
-    if call is None:
-        return None
-    return queueing.call_payload(call, 'ticket_no_show')
-
-
-@database_sync_to_async
-def terminate_sync(counter, ticket):
-    call = (
-        queueing.open_calls()
-        .filter(counter=counter, ticket=ticket)
-        .order_by('-called_at', '-id')
-        .first()
-    )
-    terminated = queueing.terminate_ticket(counter, ticket)
-    if terminated is None:
-        return None
-    if call is not None:
-        call.refresh_from_db()
-        return queueing.call_payload(call, 'ticket_cancelled')
-    return {
-        'type': 'ticket_cancelled',
-        'ticket_id': terminated.id,
-        'ticket_number': terminated.ticket_number,
-        'counter_id': counter.id,
-        'counter_name': counter.display_name or counter.name,
-        'service': terminated.service.name,
-    }
-
-
-@database_sync_to_async
-def next_ticket_sync(counter):
-    call, _reason = queueing.next_ticket(counter)
-    if call is None:
-        return None
-    return queueing.call_payload(call, 'ticket_called')
+# The queue rules are shared with the HTTP fallback (``counter.views``).
+perform_async = database_sync_to_async(actions.perform)
 
 
 class DisplayConsumer(AsyncWebsocketConsumer):

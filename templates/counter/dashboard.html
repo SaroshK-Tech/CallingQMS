@@ -26,6 +26,16 @@
         </div>
     </header>
 
+    <div class="dash-alert" id="dashAlert" role="alert" hidden></div>
+
+    <div class="dash-confirm" id="dashConfirm" role="alertdialog" hidden>
+        <span class="dash-confirm-text" id="dashConfirmText"></span>
+        <span class="dash-confirm-actions">
+            <button type="button" class="dash-confirm-yes" id="dashConfirmYes">Call anyway</button>
+            <button type="button" class="dash-confirm-no" id="dashConfirmNo">Cancel</button>
+        </span>
+    </div>
+
     <main class="dash-board">
         <!-- 1. Waiting queue -->
         <section class="dash-card dash-waiting">
@@ -85,6 +95,8 @@
 (function () {
     const COUNTER_ID = {{ counter.id }};
     const STATE_URL = "{% url 'counter_dashboard_state' %}";
+    const ACTION_URL = "{% url 'counter_dashboard_action' %}";
+    const CSRF_TOKEN = '{{ csrf_token }}';
 
     const waitingList = document.getElementById('waitingList');
     const calledList = document.getElementById('calledList');
@@ -95,14 +107,44 @@
     const btnNoShow = document.getElementById('btnNoShow');
     const btnDoneNext = document.getElementById('btnDoneNext');
     const btnRecall = document.getElementById('btnRecall');
+    const dashAlert = document.getElementById('dashAlert');
+    const dashConfirm = document.getElementById('dashConfirm');
+    const dashConfirmText = document.getElementById('dashConfirmText');
+    const dashConfirmYes = document.getElementById('dashConfirmYes');
+    const dashConfirmNo = document.getElementById('dashConfirmNo');
 
     let state = JSON.parse(document.getElementById('dashboard-state').textContent || '{}');
     let skewMs = 0;
     let refreshTimer = null;
+    let alertTimer = null;
+    let pendingAction = null;
 
-    const ws = new EQMSWebSocket(`dashboard/${COUNTER_ID}`, function () {
+    const ws = new EQMSWebSocket(`dashboard/${COUNTER_ID}`, handleMessage);
+
+    function handleMessage(data) {
+        if (data && data.type === 'action_error') {
+            showAlert(data.message || 'That action could not be completed.');
+        } else {
+            hideAlert();
+        }
         scheduleRefresh();
-    });
+    }
+
+    function showAlert(message) {
+        if (!dashAlert) return;
+        dashAlert.textContent = message;
+        dashAlert.hidden = false;
+        clearTimeout(alertTimer);
+        alertTimer = setTimeout(function () {
+            dashAlert.hidden = true;
+        }, 8000);
+    }
+
+    function hideAlert() {
+        if (!dashAlert) return;
+        clearTimeout(alertTimer);
+        dashAlert.hidden = true;
+    }
 
     function escapeHtml(value) {
         return String(value == null ? '' : value).replace(/[&<>"']/g, function (char) {
@@ -129,6 +171,13 @@
         const serverNow = Date.parse(payload.server_time);
         if (!Number.isNaN(serverNow)) {
             skewMs = serverNow - Date.now();
+        }
+        // A pending "call" confirmation is only useful while its ticket waits.
+        if (pendingAction && pendingAction.action === 'call_ticket'
+            && !(payload.waiting || []).some(function (row) {
+                return row.ticket_id === pendingAction.ticketId;
+            })) {
+            closeConfirm();
         }
         render();
     }
@@ -233,21 +282,79 @@
         }, 150);
     }
 
+    // Every action goes over the WebSocket; if it cannot be sent (socket down)
+    // the same action is posted to the HTTP endpoint so the station keeps
+    // working instead of the click disappearing silently.
     function send(action, extra) {
         const payload = Object.assign({ action: action }, extra || {});
-        ws.send(payload);
+        if (ws.send(payload)) {
+            return true;
+        }
+        postAction(payload);
+        return false;
+    }
+
+    function postAction(payload) {
+        fetch(ACTION_URL, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Accept': 'application/json',
+                'X-CSRFToken': CSRF_TOKEN
+            },
+            body: JSON.stringify(payload)
+        }).then(function (response) {
+            return response.json();
+        }).then(function (data) {
+            if (data && data.type === 'action_error') {
+                showAlert(data.message || 'That action could not be completed.');
+            } else if (data && data.error) {
+                showAlert(data.error);
+            } else {
+                hideAlert();
+            }
+        }).catch(function () {
+            showAlert('Could not reach the server. Check the network connection and try again.');
+        }).then(scheduleRefresh);
     }
 
     function callTicket(ticketId, ticketNumber) {
         if (!ticketId) return;
-        if (state.active && !confirm(
-            'Finish ' + state.active.ticket_number + ' and call ' + ticketNumber + ' now?'
-        )) {
+        // Somebody is on the station: ask with an inline bar instead of
+        // window.confirm(), which Chrome silently suppresses after a few
+        // dialogs (a suppressed confirm returns false and the click is lost).
+        if (state.active && state.active.ticket_id !== ticketId) {
+            askToConfirm(
+                'Finish ' + state.active.ticket_number + ' and call ' + ticketNumber + ' now?',
+                'call_ticket',
+                ticketId
+            );
             return;
         }
         send('call_ticket', { ticket_id: ticketId, counter_id: COUNTER_ID });
         scheduleRefresh();
     }
+
+    function askToConfirm(text, action, ticketId) {
+        pendingAction = { action: action, ticketId: ticketId };
+        dashConfirmText.textContent = text;
+        dashConfirm.hidden = false;
+    }
+
+    function closeConfirm() {
+        pendingAction = null;
+        if (dashConfirm) dashConfirm.hidden = true;
+    }
+
+    dashConfirmYes.addEventListener('click', function () {
+        const pending = pendingAction;
+        closeConfirm();
+        if (!pending) return;
+        send(pending.action, { ticket_id: pending.ticketId });
+        scheduleRefresh();
+    });
+
+    dashConfirmNo.addEventListener('click', closeConfirm);
 
     function activeTicketId() {
         return state.active ? state.active.ticket_id : null;
@@ -256,11 +363,12 @@
     btnNoShow.addEventListener('click', function () {
         const ticketId = activeTicketId();
         if (!ticketId) return;
-        if (!confirm('Mark ' + state.active.ticket_number + ' as No Show and keep it in the waiting list?')) {
-            return;
-        }
-        send('no_show_ticket', { ticket_id: ticketId });
-        scheduleRefresh();
+        askToConfirm(
+            'Mark ' + state.active.ticket_number
+                + ' as No Show and keep it in the waiting list?',
+            'no_show_ticket',
+            ticketId
+        );
     });
 
     btnRecall.addEventListener('click', function () {

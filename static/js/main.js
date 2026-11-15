@@ -4,15 +4,23 @@ class EQMSWebSocket {
         this.onMessage = onMessage;
         this.ws = null;
         this.reconnectAttempts = 0;
-        this.maxReconnectAttempts = 10;
         this.reconnectDelay = 1000;
+        this.maxReconnectDelay = 15000;
+        this.reconnectTimer = null;
         this.connect();
     }
 
     connect() {
+        if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
+            return;
+        }
+
+        clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
+
         const protocol = window.location.protocol === 'https:' ? 'wss://' : 'ws://';
         const url = `${protocol}${window.location.host}/ws/${this.group}/`;
-        
+
         this.ws = new WebSocket(url);
 
         this.ws.onopen = () => {
@@ -21,18 +29,19 @@ class EQMSWebSocket {
         };
 
         this.ws.onmessage = (e) => {
-            const data = JSON.parse(e.data);
+            let data;
+            try {
+                data = JSON.parse(e.data);
+            } catch (err) {
+                console.warn('Ignoring malformed WebSocket message', err);
+                return;
+            }
             this.onMessage(data);
         };
 
-        this.ws.onclose = (e) => {
+        this.ws.onclose = () => {
             console.log(`WebSocket closed for ${this.group}`);
-            if (this.reconnectAttempts < this.maxReconnectAttempts) {
-                setTimeout(() => {
-                    this.reconnectAttempts++;
-                    this.connect();
-                }, this.reconnectDelay * Math.pow(2, this.reconnectAttempts));
-            }
+            this.scheduleReconnect();
         };
 
         this.ws.onerror = (e) => {
@@ -40,13 +49,46 @@ class EQMSWebSocket {
         };
     }
 
-    send(data) {
-        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-            this.ws.send(JSON.stringify(data));
+    scheduleReconnect() {
+        if (this.reconnectTimer) return;
+        this.reconnectAttempts++;
+        const delay = Math.min(
+            this.maxReconnectDelay,
+            this.reconnectDelay * Math.pow(2, Math.min(this.reconnectAttempts - 1, 4))
+        );
+        this.reconnectTimer = setTimeout(() => {
+            this.reconnectTimer = null;
+            this.connect();
+        }, delay);
+    }
+
+    isOpen() {
+        return !!this.ws && this.ws.readyState === WebSocket.OPEN;
+    }
+
+    // Called by pages after a send failed, so a dead socket is retried at once.
+    ensureConnected() {
+        if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
+            return;
         }
+        this.reconnectAttempts = 0;
+        this.connect();
+    }
+
+    // Returns false when nothing was sent, so the caller can fall back to HTTP
+    // instead of the message disappearing without a trace.
+    send(data) {
+        if (!this.isOpen()) {
+            this.ensureConnected();
+            return false;
+        }
+        this.ws.send(JSON.stringify(data));
+        return true;
     }
 
     close() {
+        clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
         if (this.ws) {
             this.ws.close();
         }
