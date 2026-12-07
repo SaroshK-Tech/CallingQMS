@@ -57,6 +57,7 @@
 (function () {
     const feature = document.getElementById('dbFeature');
     const featureTicket = document.getElementById('dbFeatureTicket');
+    const featureLabel = document.getElementById('dbFeatureLabel');
     const list = document.getElementById('dbList');
     const dateEl = document.getElementById('dbDate');
     const timeEl = document.getElementById('dbTime');
@@ -80,6 +81,13 @@
         }
     }
 
+    function setTextIfChanged(el, value) {
+        const next = value == null ? '' : String(value);
+        if (el && el.textContent !== next) {
+            el.textContent = next;
+        }
+    }
+
     function renderCash(popTicket) {
         const cash = state.cash;
         if (!cash) return;
@@ -87,6 +95,7 @@
         const active = !!cash.ticket_number && cash.ticket_number !== '---';
         feature.classList.toggle('is-empty', !active);
         featureTicket.textContent = active ? cash.ticket_number : '---';
+        setTextIfChanged(featureLabel, cash.label);
 
         const changed = popTicket != null && String(popTicket) !== String(lastCashTicket);
         lastCashTicket = cash.ticket_id;
@@ -106,6 +115,7 @@
             if (!el) return;
             el.classList.toggle('is-idle', !row.active);
             setSlotText(el, row.ticket_number || '---');
+            setTextIfChanged(el.querySelector('.db-call-name'), row.name);
         });
     }
 

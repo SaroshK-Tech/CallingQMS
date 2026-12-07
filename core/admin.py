@@ -40,8 +40,8 @@ class ServiceAdmin(admin.ModelAdmin):
 
 @admin.register(Counter)
 class CounterAdmin(admin.ModelAdmin):
-    list_display = ['name', 'display_name', 'is_active']
-    list_filter = ['is_active']
+    list_display = ['name', 'display_name', 'display_slot', 'is_active']
+    list_filter = ['is_active', 'display_slot']
     inlines = [CounterServiceInline]
 
     def save_model(self, request, obj, form, change):

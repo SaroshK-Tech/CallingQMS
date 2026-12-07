@@ -33,6 +33,7 @@
 
 #include "config.h"
 #include "portal_page.h"
+#include "Font4x7.h"
 
 // ---------------------------------------------------------------------------
 // Settings kept in NVS
@@ -69,9 +70,11 @@ bool webServerStarted = false;
 bool wsStarted = false;
 bool wsConnected = false;
 bool needSnapshot = true;
+bool mdnsStarted = false;
 
 uint32_t lastSnapshotAt = 0;
 uint32_t lastWifiRetryAt = 0;
+uint8_t wifiRetryCount = 0;
 uint8_t snapshotFailures = 0;
 
 // What the panel is showing right now.
@@ -84,6 +87,10 @@ uint32_t transientUntil = 0;
 
 uint32_t flashStart = 0;
 bool lastFlashVisible = true;
+
+int16_t scrollX = 0;
+uint32_t lastScrollStepAt = 0;
+bool needsScroll = false;
 
 // The DMD library must have update() called every ~1 ms to advance the 1/4-scan
 // refresh. Calling it only from loop() means any blocking network call
@@ -199,6 +206,17 @@ void clearSettings() {
 // ---------------------------------------------------------------------------
 // Display
 // ---------------------------------------------------------------------------
+static int visibleX() { return DISPLAY_INSET_LEFT + DISPLAY_SHIFT_X; }
+static int visibleY() { return DISPLAY_INSET_TOP + DISPLAY_SHIFT_Y; }
+static int visibleW() {
+  const int w = dmd.width() - DISPLAY_INSET_LEFT - DISPLAY_INSET_RIGHT;
+  return w > 0 ? w : dmd.width();
+}
+static int visibleH() {
+  const int h = dmd.height() - DISPLAY_INSET_TOP - DISPLAY_INSET_BOTTOM;
+  return h > 0 ? h : dmd.height();
+}
+
 // Largest whole-number factor that keeps `base` pixels inside `available`.
 static uint8_t fitScale(int base, int available) {
   if (base <= 0 || available <= 0) return 1;
@@ -233,9 +251,10 @@ String lineToShow() {
 
 // Renders `text` at 1x into a small scratch bitmap, then copies every lit pixel
 // onto the panel as an sx*sy block. The library fonts are fixed-size bitmaps,
-// so this is how the panel gets larger text.
+// so this is how the panel gets larger text. When the text is wider than the
+// visible window it scrolls horizontally (scrollPx).
 static void drawScaledText(const String &text, FansElectronics_Bitmap::Font font,
-                           uint8_t sx, uint8_t sy) {
+                           uint8_t sx, uint8_t sy, int16_t scrollPx, bool scrolling) {
   dmd.setFont(font);
   const int w = dmd.textWidth(text);
   const int h = dmd.textHeight();
@@ -244,7 +263,7 @@ static void drawScaledText(const String &text, FansElectronics_Bitmap::Font font
   FansElectronics_Bitmap scratch(w, h);
   if (!scratch.isValid()) {
     // No heap for the scratch bitmap: draw unscaled rather than nothing.
-    dmd.drawText(0, 0, text);
+    dmd.drawText(visibleX(), visibleY(), text);
     return;
   }
 
@@ -252,16 +271,26 @@ static void drawScaledText(const String &text, FansElectronics_Bitmap::Font font
   scratch.setTextColor(FansElectronics_Bitmap::White);
   scratch.drawText(0, 0, text);
 
-  int originX = (dmd.width() - w * sx) / 2;
-  int originY = (dmd.height() - h * sy) / 2;
-  if (originX < 0) originX = 0;
-  if (originY < 0) originY = 0;
+  const int totalW = w * sx;
+  const int originY = visibleY();
+  const int baseX = scrolling ? (visibleX() - scrollPx)
+                              : (visibleX() + (visibleW() - totalW) / 2);
+  const int gap = 8 * sx; // gap before repeating when scrolling
 
-  for (int y = 0; y < h; ++y) {
-    for (int x = 0; x < w; ++x) {
-      if (scratch.pixel(x, y) == FansElectronics_Bitmap::White) {
-        dmd.fill(originX + x * sx, originY + y * sy, sx, sy,
-                 FansElectronics_Bitmap::White);
+  for (int pass = 0; pass < (scrolling ? 2 : 1); ++pass) {
+    const int originX = baseX + pass * (totalW + gap);
+    // Skip passes that are entirely outside the visible window.
+    if (originX + totalW <= visibleX() || originX >= visibleX() + visibleW()) continue;
+
+    for (int y = 0; y < h; ++y) {
+      const int dy = originY + y * sy;
+      if (dy >= visibleY() + visibleH() || dy < visibleY()) continue;
+      for (int x = 0; x < w; ++x) {
+        if (scratch.pixel(x, y) != FansElectronics_Bitmap::White) continue;
+        const int dx = originX + x * sx;
+        // Clip to the visible window (keep housing area dark).
+        if (dx + (int)sx <= visibleX() || dx >= visibleX() + visibleW()) continue;
+        dmd.fill(dx, dy, sx, sy, FansElectronics_Bitmap::White);
       }
     }
   }
@@ -271,13 +300,20 @@ void renderFrame(const String &line) {
   dmd.clear();
   dmd.setTextColor(FansElectronics_Bitmap::White);
 
-  // Prefer the normal 5x7 font. If the ticket is wider than the panel (for
-  // example a 2-letter prefix plus 4 digits), fall back to the narrow 3x5 font
-  // so the whole number stays visible instead of being clipped.
-  FansElectronics_Bitmap::Font font = Font5x7b;
+  const int visW = visibleW();
+  const int visH = visibleH();
+
+  // Status messages use the custom 4x7 font: SETUP fits the 24px window exactly,
+  // NO SERVER FOUND scrolls inside it.
+  const bool statusText = line == F("SETUP") || line == F("NO SERVER FOUND");
+
+  // Prefer the normal 5x7 font. If the ticket is wider than the visible area
+  // (for example a 2-letter prefix plus 4 digits), fall back to the narrow 3x5
+  // font so the whole number stays visible instead of being clipped.
+  FansElectronics_Bitmap::Font font = statusText ? Font4x7 : Font5x7b;
   dmd.setFont(font);
   int baseW = dmd.textWidth(line);
-  if (baseW > dmd.width()) {
+  if (!statusText && baseW > visW) {
     font = Font3x5;
     dmd.setFont(font);
     baseW = dmd.textWidth(line);
@@ -285,26 +321,45 @@ void renderFrame(const String &line) {
   const int baseH = dmd.textHeight();
   if (baseW <= 0 || baseH <= 0) return;
 
-  // Scale width and height independently: fill the panel vertically, and only
-  // widen when the text still fits. cfg.fontScale (1..2) is an upper limit.
-  const uint8_t sx = (uint8_t)min((int)fitScale(baseW, dmd.width()),
-                                  (int)cfg.fontScale);
-  const uint8_t sy = (uint8_t)min((int)fitScale(baseH, dmd.height()),
-                                  (int)cfg.fontScale);
+  // Scale width and height independently: fill the visible area vertically, and
+  // only widen when the text still fits. cfg.fontScale (1..2) is an upper limit.
+  const uint8_t sx = statusText ? 1
+                                : (uint8_t)min((int)fitScale(baseW, visW),
+                                               (int)cfg.fontScale);
+  const uint8_t sy = statusText ? 1
+                                : (uint8_t)min((int)fitScale(baseH, visH),
+                                               (int)cfg.fontScale);
 
-  drawScaledText(line, font, sx, sy);
+  const int totalW = baseW * sx;
+  needsScroll = totalW > visW;
+  if (needsScroll) {
+    const int gap = 8 * sx;
+    const int cycle = totalW + gap;
+    if (scrollX >= cycle) scrollX = 0;
+    drawScaledText(line, font, sx, sy, scrollX, true);
+  } else {
+    scrollX = 0;
+    drawScaledText(line, font, sx, sy, 0, false);
+  }
 }
 
 void updateDisplay() {
   const String line = lineToShow();
+  const uint32_t now = millis();
 
   if (line != lastLine) {
     lastLine = line;
+    scrollX = 0;
+    lastScrollStepAt = now;
     renderFrame(line);
+    return;
   }
 
-  // Panel refresh is serviced by displayRefreshTask(); updateDisplay() only
-  // redraws the framebuffer when the text changes.
+  if (needsScroll && (uint32_t)(now - lastScrollStepAt) >= SCROLL_STEP_MS) {
+    lastScrollStepAt = now;
+    scrollX++;
+    renderFrame(line);
+  }
 }
 
 void applyBrightness() {
@@ -437,6 +492,10 @@ bool connectWiFi() {
   if (cfg.wifiSsid.length() == 0) return false;
 
   WiFi.mode(WIFI_STA);
+  // This display is mains-powered, so disable modem sleep. Sleep adds latency
+  // and makes weak links drop more often; it also delays WebSocket heartbeats.
+  WiFi.setSleep(false);
+  WiFi.setTxPower(WIFI_POWER_19_5dBm);
   WiFi.setHostname(mdnsHost.c_str());
   WiFi.setAutoReconnect(true);
   WiFi.begin(cfg.wifiSsid.c_str(), cfg.wifiPassword.c_str());
@@ -451,7 +510,10 @@ bool connectWiFi() {
   }
 
   Serial.print(F("[EQMS] Wi-Fi connected, IP: "));
-  Serial.println(WiFi.localIP());
+  Serial.print(WiFi.localIP());
+  Serial.print(F(" RSSI: "));
+  Serial.print(WiFi.RSSI());
+  Serial.println(F(" dBm"));
   return true;
 }
 
@@ -481,7 +543,7 @@ String buildPortalPage() {
   page.replace(F("%%COUNTER%%"), String(cfg.counterId));
   page.replace(F("%%BRIGHTNESS%%"), String(cfg.brightness));
   page.replace(F("%%FONTSCALE%%"), String(cfg.fontScale));
-  page.replace(F("%%MAXSCALE%%"), String((int)max(1, dmd.height() / 7)));
+  page.replace(F("%%MAXSCALE%%"), String((int)max(1, visibleH() / 7)));
   page.replace(F("%%APSSID%%"), htmlEscape(apSsid));
   page.replace(F("%%AP_PASSWORD%%"), F(CONFIG_AP_PASSWORD));
   return page;
@@ -600,6 +662,16 @@ void startWebServer() {
   webServerStarted = true;
 }
 
+void startNetworkServices() {
+  if (!mdnsStarted) {
+    mdnsStarted = true;
+    MDNS.begin(mdnsHost.c_str());
+    MDNS.addService("http", "tcp", 80);
+  }
+  startWebServer();
+  if (!wsStarted) startWebSocket();
+}
+
 void enterConfigMode() {
   if (mode == MODE_CONFIG) return;
   mode = MODE_CONFIG;
@@ -613,14 +685,14 @@ void enterConfigMode() {
   WiFi.disconnect(true);
   delay(100);
   WiFi.mode(WIFI_AP);
+  WiFi.setTxPower(WIFI_POWER_19_5dBm);
   WiFi.softAP(apSsid.c_str(), CONFIG_AP_PASSWORD);
 
   // Answer every DNS query with the ESP32 IP so phones open the setup page by
   // themselves (captive portal behaviour).
   dnsServer.start(53, "*", WiFi.softAPIP());
 
-  configText = String(F("SETUP  JOIN ")) + apSsid +
-               F("  PASS " CONFIG_AP_PASSWORD "  OPEN http://192.168.4.1");
+  configText = String(F("SETUP"));
   startWebServer();
 
   Serial.println(F("[EQMS] configuration mode"));
@@ -716,16 +788,16 @@ void setup() {
   }
 
   if (connectWiFi()) {
-    MDNS.begin(mdnsHost.c_str());
-    MDNS.addService("http", "tcp", 80);
-
-    startWebServer();
-    startWebSocket();
+    startNetworkServices();
     fetchSnapshot();
     lastSnapshotAt = millis();
   } else {
-    Serial.println(F("[EQMS] Wi-Fi connection failed, starting setup AP"));
-    enterConfigMode();
+    // Keep running and retry in loop(). Entering setup mode here would make a
+    // slow router (or a brief Wi-Fi drop) put the display back on SETUP after
+    // every reboot. Setup is still available by holding the config button.
+    Serial.println(F("[EQMS] Wi-Fi connection failed, will keep retrying"));
+    lastWifiRetryAt = millis();
+    showTransient(F("NO SERVER FOUND"), 2500);
   }
 }
 
@@ -750,9 +822,10 @@ void loop() {
     updateDisplay();
 
     if (WiFi.status() == WL_CONNECTED) {
-      if (!wsStarted) {
-        startWebSocket();
-      }
+      wifiRetryCount = 0;
+      lastWifiRetryAt = now;
+
+      startNetworkServices();
       ws.loop();
       updateDisplay();
 
@@ -770,15 +843,34 @@ void loop() {
           Serial.print(++snapshotFailures);
           Serial.println(F(")"));
           if (snapshotFailures >= 2 && currentTicket.length() == 0) {
-            showTransient(F("NO SERVER"), 2500);
+            showTransient(F("NO SERVER FOUND"), 2500);
           }
         }
         updateDisplay();
       }
-    } else if ((uint32_t)(now - lastWifiRetryAt) >= 10000) {
-      lastWifiRetryAt = now;
-      Serial.println(F("[EQMS] Wi-Fi lost, reconnecting"));
-      WiFi.reconnect();
+    } else {
+      if (wifiRetryCount == 0) {
+        Serial.print(F("[EQMS] Wi-Fi lost (status="));
+        Serial.print((int)WiFi.status());
+        Serial.println(F("), retrying"));
+      }
+
+      if ((uint32_t)(now - lastWifiRetryAt) >= WIFI_RETRY_INTERVAL_MS) {
+        lastWifiRetryAt = now;
+        wifiRetryCount++;
+
+        // Every few short reconnects, do a full disconnect/begin. This recovers
+        // from driver states where WiFi.reconnect() keeps failing silently.
+        if ((wifiRetryCount % WIFI_FULL_RECONNECT_EVERY) == 0) {
+          Serial.printf("[EQMS] Wi-Fi full reconnect (attempt %u)\n", wifiRetryCount);
+          WiFi.disconnect();
+          delay(100);
+          WiFi.begin(cfg.wifiSsid.c_str(), cfg.wifiPassword.c_str());
+        } else {
+          Serial.printf("[EQMS] Wi-Fi reconnect (attempt %u)\n", wifiRetryCount);
+          WiFi.reconnect();
+        }
+      }
     }
   }
 

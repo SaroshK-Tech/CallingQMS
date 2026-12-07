@@ -211,7 +211,7 @@ startup as the Windows shell.
   callable at the counters linked through `CounterService`. `display_name` is the text
   printed on the kiosk buttons (falls back to `name` via `Service.button_label`);
   `prefix` is only the ticket-number serial and is never shown as a button label
-- **Counter**: Physical counter/station
+- **Counter**: Physical counter/station. `display_name` is the text shown on the full display board, single-counter display and dashboard; `display_slot` (admin) pins it to the cash feature card or one of the three station rows when its name no longer matches the legacy hints
 - **CounterService**: Links counters to services with sequence order (admin routing)
 - **Ticket**: Generated ticket with number, status, current counter, `no_show_count`;
   `created_at` is the dispensing time used on the dashboard
@@ -233,7 +233,7 @@ startup as the Windows shell.
 1. **Kiosk**: Brand screen with one button per active category (admin-defined, the
    button shows the category name/`display_name`, not the serial prefix), ticket
    popup + silent receipt with the public feedback URL
-2. **Display Board**: cash-counter card + three fixed station rows (Blood Collection, X-ray, Physical Examination), auto-refresh via WebSocket; ads are admin/API only; no-show calls are removed
+2. **Display Board**: cash-counter card + three fixed station rows, auto-refresh via WebSocket; row labels come from `Counter.display_name` (fallback: `name`, then the legacy role name), counters can be pinned to a slot via `Counter.display_slot` in admin; ads are admin/API only; no-show calls are removed
 3. **Counter Control Panel**: three columns — waiting queue (dispensing time, `No show` badge), called clients (time on station), and the active client with a live timer and `No Show` / `Done & Next` / `Recall`
 4. **Queue rules** (`core/queueing.py`): usual categories everywhere, exceptional ones only where assigned; **every counter owns its queue** — a ticket leaves a counter's waiting list only when *that* counter calls or finishes it, so the same ticket can be served at several counters (one `TicketCall` duration per station); a no-show is per counter (ticket returns to that counter's list with a `No show` badge and sorts first); Done & Next completes the current client at that counter and calls the next; Recall re-announces without resetting the timer
 5. **Feedback**: public `/feedback/<ticket>/` page only (link printed on the kiosk ticket); Done & Next never prompts for a rating

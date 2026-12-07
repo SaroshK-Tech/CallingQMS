@@ -41,11 +41,11 @@ class DisplayBoardTests(TestCase):
 
         self.assertEqual(state['cash']['ticket_number'], 'A001')
         self.assertTrue(state['cash']['active'])
-        self.assertEqual(state['cash']['label'], 'CASH COUNTER')
+        self.assertEqual(state['cash']['label'], 'Cash Counter')
 
         self.assertEqual(
             [row['name'] for row in state['stations']],
-            ['Blood Collection', 'X-ray', 'Physical Examination'],
+            ['Room 1 Blood Collection', 'Room 2 X-ray', 'Room 3 Physical Examination'],
         )
         self.assertEqual(
             [row['ticket_number'] for row in state['stations']],
@@ -177,6 +177,52 @@ class DisplayBoardTests(TestCase):
             ['---', '---', 'A002'],
         )
         self.assertEqual(len(payload['calls']), 2)
+
+    def test_renamed_counter_still_fills_a_row_and_uses_its_display_name(self):
+        Counter.objects.all().delete()
+        counter = Counter.objects.create(
+            name='Counter 6', display_name='Biometric Registration',
+        )
+        self.make_call('A009', counter)
+
+        state = self.board()
+
+        self.assertEqual(self.station(state, 'blood')['ticket_number'], 'A009')
+        self.assertEqual(self.station(state, 'blood')['name'], 'Biometric Registration')
+        self.assertEqual(self.station(state, 'blood')['counter_id'], counter.id)
+
+    def test_explicit_slot_places_a_renamed_counter(self):
+        counter = Counter.objects.create(
+            name='Counter 7', display_name='Doctor Room',
+            display_slot=Counter.DisplaySlot.XRAY,
+        )
+        self.make_call('A010', counter)
+
+        state = self.board()
+
+        self.assertEqual(self.station(state, 'xray')['ticket_number'], 'A010')
+        self.assertEqual(self.station(state, 'xray')['name'], 'Doctor Room')
+        self.assertEqual(self.station(state, 'blood')['ticket_number'], '---')
+        self.assertEqual(self.station(state, 'physical')['ticket_number'], '---')
+
+    def test_changing_display_name_updates_the_row_label(self):
+        self.blood.display_name = 'Phlebotomy'
+        self.blood.save(update_fields=['display_name'])
+
+        state = self.board()
+
+        self.assertEqual(self.station(state, 'blood')['name'], 'Phlebotomy')
+        self.assertEqual(self.station(state, 'blood')['counter_id'], self.blood.id)
+
+    def test_main_counter_display_name_is_used_for_the_feature_card(self):
+        self.cash.is_main = True
+        self.cash.display_name = 'Billing Desk'
+        self.cash.save(update_fields=['is_main', 'display_name'])
+
+        state = self.board()
+
+        self.assertEqual(state['cash']['label'], 'Billing Desk')
+        self.assertEqual(state['cash']['counter_id'], self.cash.id)
 
 
 class CounterDisplayApiTests(TestCase):

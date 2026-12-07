@@ -53,8 +53,24 @@ class Service(models.Model):
 
 
 class Counter(models.Model):
+    class DisplaySlot(models.TextChoices):
+        AUTO = 'AUTO', 'Auto (match by name)'
+        CASH = 'CASH', 'Cash counter (feature card)'
+        BLOOD = 'BLOOD', 'Blood Collection row'
+        XRAY = 'XRAY', 'X-ray row'
+        PHYSICAL = 'PHYSICAL', 'Physical Examination row'
+
     name = models.CharField(max_length=50, unique=True)
     display_name = models.CharField(max_length=50, blank=True)
+    display_slot = models.CharField(
+        max_length=12,
+        choices=DisplaySlot.choices,
+        default=DisplaySlot.AUTO,
+        help_text=(
+            "Where this counter appears on the full display board. Auto uses the "
+            "name as before; pick a slot explicitly if you rename the counter."
+        ),
+    )
     is_active = models.BooleanField(default=True)
     is_main = models.BooleanField(
         default=False,

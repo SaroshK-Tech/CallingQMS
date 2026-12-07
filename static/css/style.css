@@ -481,7 +481,7 @@ img { max-width: 100%; }
 
 .db-feature-label {
     max-width: 100%;
-    font-size: clamp(14px, 5.2vh, 58px);
+    font-size: clamp(16px, 5.4vh, 62px);
     font-weight: 600;
     letter-spacing: 0.06em;
     line-height: 1.15;
@@ -561,7 +561,7 @@ img { max-width: 100%; }
 }
 
 .db-call-name {
-    font-size: clamp(12px, 3.8vh, 42px);
+    font-size: clamp(16px, 5vh, 54px);
     font-weight: 600;
     line-height: 1.15;
 }

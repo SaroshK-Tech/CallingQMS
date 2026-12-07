@@ -22,11 +22,21 @@ PLACEHOLDER = '---'
 CASH_LABEL = 'CASH COUNTER'
 CASH_HINTS = ('cash',)
 
-# Right-hand rows, in display order.
+# Right-hand rows, in display order.  ``slot`` is the admin-selectable value
+# on Counter; ``name`` is only the fallback label when no counter is assigned.
 STATIONS = (
-    {'key': 'blood', 'name': 'Blood Collection', 'hints': ('blood',)},
-    {'key': 'xray', 'name': 'X-ray', 'hints': ('x ray', 'xray')},
-    {'key': 'physical', 'name': 'Physical Examination', 'hints': ('physical',)},
+    {
+        'key': 'blood', 'slot': Counter.DisplaySlot.BLOOD,
+        'name': 'Blood Collection', 'hints': ('blood',),
+    },
+    {
+        'key': 'xray', 'slot': Counter.DisplaySlot.XRAY,
+        'name': 'X-ray', 'hints': ('x ray', 'xray'),
+    },
+    {
+        'key': 'physical', 'slot': Counter.DisplaySlot.PHYSICAL,
+        'name': 'Physical Examination', 'hints': ('physical',),
+    },
 )
 
 
@@ -35,8 +45,17 @@ def _normalize(value):
 
 
 def _matches(counter, hints):
-    label = _normalize(counter.display_name or counter.name)
-    return any(hint in label for hint in hints)
+    # Check both fields: changing display_name must not break the old name-based
+    # matching when the underlying counter name still describes the station.
+    labels = (_normalize(counter.name), _normalize(counter.display_name))
+    return any(hint in label for label in labels for hint in hints)
+
+
+def _label(counter, fallback):
+    """Text shown on the board — the counter's display name when available."""
+    if counter is None:
+        return fallback
+    return ((counter.display_name or counter.name or fallback).strip() or fallback)
 
 
 def _active_calls():
@@ -71,7 +90,7 @@ def _serialize(call):
         'ticket_id': call.ticket_id,
         'ticket_number': call.ticket.ticket_number,
         'counter_id': call.counter_id,
-        'counter_name': call.counter.display_name or call.counter.name,
+        'counter_name': _label(call.counter, call.counter.name),
         'service': call.ticket.service.name,
         'called_at': timezone.localtime(call.called_at).strftime('%H:%M:%S'),
     }
@@ -97,13 +116,28 @@ def _make_slot(counter, call, extra=None):
     return slot
 
 
-def _pick_counter(counters, hints, used):
+def _pick_counter(counters, slot, hints, used, allow_fallback=True):
+    """Pick the counter for one board slot.
+
+    Explicit admin assignment wins, then the legacy name hints, then any
+    remaining auto counter.  The last step keeps renamed stations on the board
+    instead of leaving a permanently empty row.
+    """
     for counter in counters:
-        if counter.id in used:
-            continue
+        if counter.id not in used and counter.display_slot == slot:
+            used.add(counter.id)
+            return counter
+
+    auto = [c for c in counters if c.id not in used and c.display_slot == Counter.DisplaySlot.AUTO]
+    for counter in auto:
         if _matches(counter, hints):
             used.add(counter.id)
             return counter
+
+    if allow_fallback and auto:
+        counter = auto[0]
+        used.add(counter.id)
+        return counter
     return None
 
 
@@ -113,26 +147,37 @@ def board_state():
     calls_by_counter = {call.counter_id: call for call in _active_calls()}
     used = set()
 
-    # The admin-flagged main counter wins; the name convention is the fallback.
-    main = next((counter for counter in counters if counter.is_main), None)
-    if main is not None:
-        used.add(main.id)
-        cash_counter = main
+    # Explicit slot, then the admin-flagged main counter, then the name hint.
+    # Unlike the station rows, cash never grabs an unrelated counter blindly:
+    # it drives the queue gate, so only a real cash counter may occupy it.
+    cash_counter = next(
+        (counter for counter in counters if counter.display_slot == Counter.DisplaySlot.CASH),
+        None,
+    )
+    if cash_counter is None:
+        cash_counter = next(
+            (counter for counter in counters
+             if counter.is_main and counter.display_slot == Counter.DisplaySlot.AUTO),
+            None,
+        )
+    if cash_counter is not None:
+        used.add(cash_counter.id)
     else:
-        cash_counter = _pick_counter(counters, CASH_HINTS, used)
+        cash_counter = _pick_counter(counters, Counter.DisplaySlot.CASH, CASH_HINTS, used, allow_fallback=False)
+
     cash = _make_slot(
         cash_counter,
         calls_by_counter.get(cash_counter.id) if cash_counter else None,
-        {'label': CASH_LABEL},
+        {'label': _label(cash_counter, CASH_LABEL)},
     )
 
     stations = []
     for station in STATIONS:
-        counter = _pick_counter(counters, station['hints'], used)
+        counter = _pick_counter(counters, station['slot'], station['hints'], used)
         call = calls_by_counter.get(counter.id) if counter else None
         stations.append(_make_slot(counter, call, {
             'key': station['key'],
-            'name': station['name'],
+            'name': _label(counter, station['name']),
         }))
 
     return {'cash': cash, 'stations': stations, 'calls': [_serialize(c) for c in calls_by_counter.values()]}
@@ -161,7 +206,7 @@ def api_counter_now_serving(request, counter_id):
 
     return JsonResponse({
         'counter_id': counter.id,
-        'counter_name': counter.display_name or counter.name,
+        'counter_name': _label(counter, counter.name),
         'active': call is not None,
         'ticket_id': ticket.id if ticket else None,
         'ticket_number': ticket.ticket_number if ticket else None,

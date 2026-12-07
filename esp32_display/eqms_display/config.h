@@ -15,6 +15,18 @@
 #define PANEL_MODULES_WIDE 1
 #define PANEL_MODULES_HIGH 1
 
+// Pixels hidden by the housing/bezel. The rendered content is placed inside
+// the remaining visible window.
+#define DISPLAY_INSET_TOP 4
+#define DISPLAY_INSET_BOTTOM 4
+#define DISPLAY_INSET_LEFT 4
+#define DISPLAY_INSET_RIGHT 4
+
+// Panel coordinate offset (tune if text lands shifted on your panel).
+// Positive X shifts text right, positive Y shifts text down.
+#define DISPLAY_SHIFT_X 0
+#define DISPLAY_SHIFT_Y 0
+
 // HUB12 connector wiring (ESP32 GPIO -> HUB12 pin).
 //   A / B   : row address (1/4 scan)
 //   LAT/STB : latch
@@ -60,7 +72,9 @@
 #define DEFAULT_FONT_SCALE 2       // 1..2 on a 32x16 panel (2 fills the panel height)
 
 // Networking timings (milliseconds).
-#define WIFI_CONNECT_TIMEOUT_MS 20000
+#define WIFI_CONNECT_TIMEOUT_MS 30000
+#define WIFI_RETRY_INTERVAL_MS 5000
+#define WIFI_FULL_RECONNECT_EVERY 3
 #define WS_RECONNECT_INTERVAL_MS 5000
 #define SNAPSHOT_INTERVAL_WS_MS 30000   // WebSocket is live: reconcile rarely
 #define SNAPSHOT_INTERVAL_NO_WS_MS 3000 // WebSocket down: poll faster
