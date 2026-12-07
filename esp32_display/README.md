@@ -236,9 +236,17 @@ The snapshot endpoint was added in `display/views.py`
   "called_at": "14:32:05",
   "called_at_iso": "2026-11-08T14:32:05+05:00",
   "recall_count": 0,
+  "glitch": [[3, 5], [9, 2]],
   "server_time": "2026-11-08T14:32:31+05:00"
 }
 ```
+
+`glitch` lists panel pixels that must stay dark (`[x, y]`, 0-based, top-left
+origin). It hides damaged or stuck-on LEDs: the pixels are configured in the
+Django admin (**Glitch pixels**, per counter, or with no counter to apply to
+every panel) and the panel blanks them in every frame. The firmware keeps up to
+`MAX_GLITCH_PIXELS` (64 in `config.h`) entries and ignores coordinates outside
+the panel; changes reach the panel with the next snapshot poll.
 
 The WebSocket emits the same data used by the browser display:
 `ticket_called`, `ticket_recalled`, `ticket_served`, `ticket_no_show`,

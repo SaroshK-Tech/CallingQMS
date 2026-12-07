@@ -10,12 +10,13 @@ ticket number, so the layout is stable.
 """
 import re
 
+from django.db.models import Q
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, render
 from django.utils import timezone
 
 from core import queueing
-from core.models import Advertisement, Counter, Ticket, TicketCall
+from core.models import Advertisement, Counter, GlitchPixel, Ticket, TicketCall
 
 PLACEHOLDER = '---'
 
@@ -194,6 +195,21 @@ def api_now_serving(request):
     return JsonResponse(board_state())
 
 
+def glitch_pixels(counter):
+    """Panel pixels to blank for ``counter``.
+
+    Pixels set on the counter itself plus the global ones (no counter) are
+    returned as ``[[x, y], ...]``, sorted top-to-bottom then left-to-right.
+    """
+    pixels = (
+        GlitchPixel.objects
+        .filter(is_active=True)
+        .filter(Q(counter=counter) | Q(counter__isnull=True))
+        .order_by('y', 'x')
+    )
+    return [[pixel.x, pixel.y] for pixel in pixels]
+
+
 def api_counter_now_serving(request, counter_id):
     """Current call for one counter, used by the ESP32/P10 display panel.
 
@@ -221,6 +237,7 @@ def api_counter_now_serving(request, counter_id):
             if call else None
         ),
         'recall_count': call.recall_count if call else 0,
+        'glitch': glitch_pixels(counter),
         'server_time': timezone.localtime().isoformat(),
     })
 

@@ -1,7 +1,7 @@
 from django.test import TestCase
 from django.utils import timezone
 
-from core.models import Counter, Service, Ticket, TicketCall
+from core.models import Counter, GlitchPixel, Service, Ticket, TicketCall
 
 
 class DisplayBoardTests(TestCase):
@@ -294,6 +294,31 @@ class CounterDisplayApiTests(TestCase):
         response = self.client.get(f'/display/api/counter/{self.counter.id}/')
 
         self.assertEqual(response.status_code, 404)
+
+    def test_glitch_pixels_of_the_counter_are_reported(self):
+        GlitchPixel.objects.create(counter=self.counter, x=9, y=2)
+        GlitchPixel.objects.create(counter=self.counter, x=3, y=5)
+        # Inactive pixels, and pixels of another panel, stay out of the payload.
+        GlitchPixel.objects.create(counter=self.counter, x=1, y=1, is_active=False)
+        GlitchPixel.objects.create(counter=self.other, x=7, y=7)
+
+        payload = self.client.get(f'/display/api/counter/{self.counter.id}/').json()
+
+        self.assertEqual(payload['glitch'], [[9, 2], [3, 5]])
+
+    def test_global_glitch_pixels_apply_to_every_counter(self):
+        GlitchPixel.objects.create(counter=None, x=0, y=0)
+
+        first = self.client.get(f'/display/api/counter/{self.counter.id}/').json()
+        second = self.client.get(f'/display/api/counter/{self.other.id}/').json()
+
+        self.assertEqual(first['glitch'], [[0, 0]])
+        self.assertEqual(second['glitch'], [[0, 0]])
+
+    def test_glitch_is_an_empty_list_when_nothing_is_masked(self):
+        payload = self.client.get(f'/display/api/counter/{self.counter.id}/').json()
+
+        self.assertEqual(payload['glitch'], [])
 
 
 class DisplayStationMatchingTests(TestCase):

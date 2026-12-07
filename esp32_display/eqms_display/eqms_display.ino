@@ -27,6 +27,7 @@
 #include <HTTPClient.h>
 #include <WebSocketsClient.h>
 #include <ArduinoJson.h>
+#include <esp_timer.h>
 #include <FansElectronics_DMD32.h>
 #include <fonts/Font5x7b.h>
 #include <fonts/Font3x5.h>
@@ -92,23 +93,26 @@ int16_t scrollX = 0;
 uint32_t lastScrollStepAt = 0;
 bool needsScroll = false;
 
-// The DMD library must have update() called every ~1 ms to advance the 1/4-scan
-// refresh. Calling it only from loop() means any blocking network call
-// (WebSocket reconnect, HTTP snapshot, Serial) freezes the scan, which shows up
-// as flicker/waveform dimming or the panel going dark for a moment.
-// This task owns dmd.update() so the panel keeps scanning independently of the
-// main loop. It is pinned to the same core as loop(), so they time-slice and a
-// blocked loop still lets the refresh run.
-TaskHandle_t displayTaskHandle = NULL;
+// Pixel coordinates received from the server (`glitch` in the snapshot JSON)
+// that must stay dark because the LED is damaged/stuck on.
+struct GlitchPoint {
+  int16_t x;
+  int16_t y;
+};
+GlitchPoint glitchPoints[MAX_GLITCH_PIXELS];
+uint8_t glitchCount = 0;
 
-void displayRefreshTask(void *param) {
-  (void)param;
-  for (;;) {
-    dmd.update();
-    // 1 FreeRTOS tick = 1 ms: matches the library's refresh interval and also
-    // yields to the idle/watchdog task.
-    vTaskDelay(1);
-  }
+// The DMD library advances the 1/4 scan one phase per 1 ms tick, but only when
+// update() observes the tick. Polling update() from a task cannot hold that
+// pace: every 1 ms sleep merges two ticks, so one scan phase stays lit twice as
+// long and the text slowly pulses dim/bright. Driving the library's own
+// refresh() from a dedicated 1 ms esp_timer keeps every phase exactly the same
+// length, no matter what Wi-Fi, HTTP or drawing code is doing in loop().
+esp_timer_handle_t scanTimer = NULL;
+
+void scanTick(void *arg) {
+  (void)arg;
+  dmd.refresh();
 }
 
 // ---------------------------------------------------------------------------
@@ -296,7 +300,43 @@ static void drawScaledText(const String &text, FansElectronics_Bitmap::Font font
   }
 }
 
-void renderFrame(const String &line) {
+static void applyGlitchMask() {
+  for (uint8_t i = 0; i < glitchCount; ++i) {
+    dmd.fill(glitchPoints[i].x, glitchPoints[i].y, 1, 1,
+             FansElectronics_Bitmap::Black);
+  }
+}
+
+// Replaces the local mask with the server's `glitch` list. Returns true when it
+// changed so the caller can redraw the current frame immediately.
+static bool setGlitchMask(const JsonArray &points) {
+  GlitchPoint next[MAX_GLITCH_PIXELS];
+  uint8_t nextCount = 0;
+
+  for (JsonArray point : points) {
+    if (nextCount >= MAX_GLITCH_PIXELS) break;
+    if (!point[0].is<int>() || !point[1].is<int>()) continue;
+    const int x = point[0].as<int>();
+    const int y = point[1].as<int>();
+    // Ignore coordinates that are not on this panel.
+    if (x < 0 || y < 0 || x >= dmd.width() || y >= dmd.height()) continue;
+    next[nextCount].x = (int16_t)x;
+    next[nextCount].y = (int16_t)y;
+    nextCount++;
+  }
+
+  bool changed = nextCount != glitchCount;
+  for (uint8_t i = 0; i < nextCount && !changed; ++i) {
+    changed = next[i].x != glitchPoints[i].x || next[i].y != glitchPoints[i].y;
+  }
+  if (!changed) return false;
+
+  memcpy(glitchPoints, next, sizeof(GlitchPoint) * nextCount);
+  glitchCount = nextCount;
+  return true;
+}
+
+void drawFrame(const String &line) {
   dmd.clear();
   dmd.setTextColor(FansElectronics_Bitmap::White);
 
@@ -319,7 +359,10 @@ void renderFrame(const String &line) {
     baseW = dmd.textWidth(line);
   }
   const int baseH = dmd.textHeight();
-  if (baseW <= 0 || baseH <= 0) return;
+  if (baseW <= 0 || baseH <= 0) {
+    applyGlitchMask();
+    return;
+  }
 
   // Scale width and height independently: fill the visible area vertically, and
   // only widen when the text still fits. cfg.fontScale (1..2) is an upper limit.
@@ -341,13 +384,43 @@ void renderFrame(const String &line) {
     scrollX = 0;
     drawScaledText(line, font, sx, sy, 0, false);
   }
+
+  // Keep damaged pixels dark; this runs after the text so it always wins.
+  applyGlitchMask();
+}
+
+// Draws into the back buffer and swaps it in, so the panel never scans a
+// half-drawn frame (which is visible as flicker/tearing while text changes).
+// A frame identical to the one already on the panel is never sent again.
+String renderedLine;
+int16_t renderedScrollX = -1;
+uint32_t maskVersion = 0;
+uint32_t renderedMaskVersion = 0;
+uint32_t frameCount = 0;
+
+void renderFrame(const String &line) {
+  if (line == renderedLine && scrollX == renderedScrollX &&
+      maskVersion == renderedMaskVersion) {
+    return;
+  }
+
+  drawFrame(line);
+  if (dmd.doubleBuffer()) dmd.swapBuffers();
+
+  renderedLine = line;
+  renderedScrollX = scrollX;
+  renderedMaskVersion = maskVersion;
+  ++frameCount;
 }
 
 void updateDisplay() {
   const String line = lineToShow();
   const uint32_t now = millis();
 
-  if (line != lastLine) {
+  if (line != lastLine || maskVersion != renderedMaskVersion) {
+    if (line != lastLine) {
+      Serial.printf("[EQMS] frame %u: '%s'\n", frameCount + 1, line.c_str());
+    }
     lastLine = line;
     scrollX = 0;
     lastScrollStepAt = now;
@@ -405,6 +478,13 @@ bool fetchSnapshot() {
   }
   if ((uint16_t)(doc["counter_id"] | 0) != cfg.counterId) {
     return false;
+  }
+
+  // Pixels the server wants kept dark on this panel (dead/stuck LEDs). The
+  // list is maintained per counter in the Django admin.
+  if (setGlitchMask(doc["glitch"].as<JsonArray>())) {
+    ++maskVersion;  // forces exactly one redraw, only when the mask changed
+    Serial.printf("[EQMS] glitch mask: %u pixel(s)\n", glitchCount);
   }
 
   const bool active = doc["active"] | false;
@@ -769,17 +849,26 @@ void setup() {
                 cfg.brightness, cfg.fontScale);
 
   dmd.begin(PANEL_HUB12, PANEL_MODULES_WIDE, PANEL_MODULES_HIGH, panelPins());
+  // Render off-screen and swap: drawing into the buffer that is being scanned
+  // shows up as flicker/tearing whenever the text changes.
+  dmd.setDoubleBuffer(true);
   applyBrightness();
 
-  // Refresh the panel from its own task so blocking network I/O in loop()
-  // cannot starve the scan. Keep dmd.update() out of loop() so only this task
-  // touches the SPI bus.
-  xTaskCreatePinnedToCore(displayRefreshTask, "dmd_refresh", 4096, NULL, 1,
-                          &displayTaskHandle, ARDUINO_RUNNING_CORE);
+  // Scan the panel from a dedicated 1 ms timer instead of a polled task, so
+  // network work in loop() can never delay or merge a scan phase.
+  const esp_timer_create_args_t scanArgs = {
+      .callback = &scanTick,
+      .arg = NULL,
+      .dispatch_method = ESP_TIMER_TASK,
+      .name = "dmd_scan",
+  };
+  esp_timer_create(&scanArgs, &scanTimer);
+  esp_timer_start_periodic(scanTimer, 1000);  // 1000 us = 1/4-scan phase
 
   pinMode(CONFIG_BUTTON_PIN, INPUT_PULLUP);
 
   renderFrame(F("---"));
+  lastLine = F("---");
 
   if (cfg.wifiSsid.length() == 0) {
     Serial.println(F("[EQMS] no Wi-Fi saved, starting setup AP"));
@@ -804,11 +893,6 @@ void setup() {
 void loop() {
   const uint32_t now = millis();
 
-  // Refresh the panel first to catch up on any timer ticks missed while the
-  // previous loop iteration was blocked on network I/O. The DMD32 library's
-  // 1/4-scan refresh relies on update() being called every ~1 ms; blocking
-  // calls (HTTP snapshot, WebSocket, server.handleClient) can stall for much
-  // longer, leaving the panel stuck on one scan phase (partial rows).
   updateDisplay();
 
   if (mode == MODE_CONFIG) {
@@ -816,6 +900,11 @@ void loop() {
     server.handleClient();
   } else {
     checkConfigButton();
+    if (mode == MODE_CONFIG) {
+      // Setup was just entered from this pass: stop here so the run-mode Wi-Fi
+      // code below cannot reconfigure the radio and tear the setup AP down.
+      return;
+    }
 
     updateDisplay();
     server.handleClient();

@@ -195,6 +195,41 @@ class Feedback(models.Model):
         return f"{self.ticket} - {self.rating}/5"
 
 
+class GlitchPixel(models.Model):
+    """A pixel that is kept off on a physical P10 panel.
+
+    Damaged or stuck LEDs show up as a permanent bright dot. Blanking that
+    coordinate in every frame hides the defect without touching the rest of the
+    panel. Coordinates are 0-based panel pixels (x = column, y = row).
+    """
+
+    counter = models.ForeignKey(
+        Counter,
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+        related_name='glitch_pixels',
+        help_text=(
+            "Counter whose panel shows the defect. Leave blank to mask the "
+            "pixel on every panel."
+        ),
+    )
+    x = models.PositiveSmallIntegerField(help_text="Column, 0 = left edge")
+    y = models.PositiveSmallIntegerField(help_text="Row, 0 = top edge")
+    is_active = models.BooleanField(default=True)
+    note = models.CharField(max_length=100, blank=True, help_text="Optional remark")
+
+    class Meta:
+        ordering = ['counter_id', 'y', 'x']
+        unique_together = ['counter', 'x', 'y']
+        verbose_name = 'glitch pixel'
+        verbose_name_plural = 'glitch pixels'
+
+    def __str__(self):
+        target = (self.counter.display_name or self.counter.name) if self.counter else 'all panels'
+        return f"({self.x}, {self.y}) on {target}"
+
+
 class Advertisement(models.Model):
     title = models.CharField(max_length=200)
     image = models.ImageField(upload_to='ads/', null=True, blank=True)

@@ -6,6 +6,7 @@ from .models import (
     CounterService,
     CounterUser,
     Feedback,
+    GlitchPixel,
     Service,
     Ticket,
     TicketCall,
@@ -16,6 +17,17 @@ class CounterServiceInline(admin.TabularInline):
     model = CounterService
     extra = 1
     ordering = ['sequence']
+
+
+class GlitchPixelInline(admin.TabularInline):
+    """Pixels to keep off on this counter's P10 panel."""
+
+    model = GlitchPixel
+    fk_name = 'counter'
+    extra = 1
+    fields = ['x', 'y', 'is_active', 'note']
+    verbose_name = 'glitch pixel'
+    verbose_name_plural = 'glitch pixels'
 
 
 class ServiceCounterInline(admin.TabularInline):
@@ -42,7 +54,7 @@ class ServiceAdmin(admin.ModelAdmin):
 class CounterAdmin(admin.ModelAdmin):
     list_display = ['name', 'display_name', 'display_slot', 'is_active']
     list_filter = ['is_active', 'display_slot']
-    inlines = [CounterServiceInline]
+    inlines = [CounterServiceInline, GlitchPixelInline]
 
     def save_model(self, request, obj, form, change):
         super().save_model(request, obj, form, change)
@@ -56,6 +68,16 @@ class CounterAdmin(admin.ModelAdmin):
                 f"Counter saved but audio regeneration failed (check internet): {e}",
                 level='WARNING',
             )
+
+
+@admin.register(GlitchPixel)
+class GlitchPixelAdmin(admin.ModelAdmin):
+    list_display = ['counter', 'x', 'y', 'is_active', 'note']
+    list_filter = ['is_active', 'counter']
+    list_editable = ['x', 'y', 'is_active']
+    ordering = ['counter', 'y', 'x']
+    verbose_name = 'glitch pixel'
+    verbose_name_plural = 'glitch pixels'
 
 
 @admin.register(CounterService)

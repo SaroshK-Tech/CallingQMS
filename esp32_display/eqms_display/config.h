@@ -84,3 +84,8 @@
 #define SCROLL_STEP_MS 55
 #define FLASH_DURATION_MS 1400
 #define FLASH_STEP_MS 200
+
+// Pixels the server tells us to keep dark (dead / stuck LEDs). Set in the
+// Django admin per counter (or for every counter). More pixels than this are
+// ignored; 64 is far more than a normal panel ever needs.
+#define MAX_GLITCH_PIXELS 64

@@ -42,7 +42,7 @@ templates/      # All HTML templates
 | `/counter/api/action/` | Dashboard actions over HTTP (fallback when the WebSocket is unavailable) |
 | `/counter/display/<id>/` | Single counter display |
 | `/display/` | Full display board |
-| `/display/api/counter/<id>/` | Current call for one counter (JSON, used by the ESP32 panel) |
+| `/display/api/counter/<id>/` | Current call for one counter + `glitch` pixel mask (JSON, used by the ESP32 panel) |
 | `/feedback/<ticket_number>/` | Public per-ticket feedback page |
 | `/admin/` | Django admin |
 
@@ -134,6 +134,9 @@ browser's single counter display.
   library `Font5x7b`, stretched vertically 1×–2× (effective max
   `panel height / 7`, so 2× on a 16 px panel); falls back to the narrow
   `Font3x5` when a ticket is too wide for the panel.
+- **Glitch mask**: `glitch` in the snapshot JSON lists panel pixels to keep dark
+  (`GlitchPixel` in admin, up to `MAX_GLITCH_PIXELS` = 64); blanked after every
+  frame so dead/stuck LEDs stay off.
 - **Config button** (default GPIO 0, hold ~1.5 s): starts AP
   `EQMS-Display-XXXX` / `eqms1234`, captive-portal DNS, page at
   `http://192.168.4.1/` for Wi-Fi + password, server host/port, counter id,
@@ -220,6 +223,9 @@ startup as the Windows shell.
 - **Feedback**: One per ticket (1–5 stars + comment), from the counter or the public page
 - **CounterUser**: Links User to Counter
 - **Advertisement**: Display board ads (images/videos)
+- **GlitchPixel**: Panel pixels kept dark on the physical P10 display (`x`, `y`,
+  optional counter; blank counter = every panel), edited in admin and sent to the
+  panel as `glitch` in `/display/api/counter/<id>/`; hides dead/stuck LEDs
 
 ## WebSocket Groups
 
