@@ -29,7 +29,7 @@
         {% endfor %}
     </div>
     <p class="fb-terminal-hint">
-        Returning to the scanner in <span id="countdown">8</span> seconds&hellip;
+        Returning to the scanner in <span id="countdown">3</span> seconds&hellip;
     </p>
     <a class="fb-terminal-link" href="{% url 'feedback_screen' %}">Scan the next client</a>
 
@@ -100,7 +100,7 @@
 
     const countdown = document.getElementById('countdown');
     if (countdown) {
-        let seconds = 8;
+        let seconds = 3;
         const timer = setInterval(function () {
             seconds -= 1;
             countdown.textContent = String(Math.max(0, seconds));

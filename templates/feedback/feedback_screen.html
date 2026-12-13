@@ -39,13 +39,44 @@
     if (!form || !input) return;
 
     function focusInput() {
-        if (document.activeElement !== input) {
+        if (document.activeElement === input) return;
+        try {
+            input.focus({ preventScroll: true });
+        } catch (error) {
             input.focus();
         }
+        // Keep the caret at the end so a code typed before the focus landed
+        // is not overwritten from the middle.
+        const end = input.value.length;
+        try { input.setSelectionRange(end, end); } catch (error) { /* not supported */ }
     }
 
+    // Focus as early as possible and again whenever the page/window is
+    // (re)shown: kiosk browsers and fullscreen startup often steal it back.
     focusInput();
+    document.addEventListener('DOMContentLoaded', focusInput);
     window.addEventListener('load', focusInput);
+    window.addEventListener('pageshow', focusInput);
+    window.addEventListener('focus', focusInput);
+
+    // Belt and braces: retry briefly after load so the scanner never types
+    // into the page body because the browser focused the window last.
+    let attempts = 0;
+    const retryFocus = setInterval(function () {
+        focusInput();
+        attempts += 1;
+        if (attempts >= 10) clearInterval(retryFocus);
+    }, 200);
+
+    // If a keystroke still lands outside the box (scanner fired first),
+    // send it to the input instead of losing the code.
+    document.addEventListener('keydown', function (event) {
+        if (document.activeElement === input) return;
+        if (event.ctrlKey || event.metaKey || event.altKey) return;
+        if (event.key !== 'Enter' && event.key.length !== 1) return;
+        focusInput();
+    });
+
     // Keep the scanner target active even if the window loses focus once.
     document.addEventListener('click', function () { setTimeout(focusInput, 0); });
 
