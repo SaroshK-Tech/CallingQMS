@@ -1,4 +1,6 @@
+import re
 import string
+from datetime import datetime, time as dt_time, timedelta
 from django.db import models
 from django.contrib.auth.models import User
 from django.utils import timezone
@@ -115,6 +117,7 @@ class Ticket(models.Model):
         WAITING = 'WAITING', 'Waiting'
         CALLED = 'CALLED', 'Called'
         IN_PROGRESS = 'IN_PROGRESS', 'In Progress'
+        ON_HOLD = 'ON_HOLD', 'On Hold'
         NO_SHOW = 'NO_SHOW', 'No Show'
         COMPLETED = 'COMPLETED', 'Completed'
         CANCELLED = 'CANCELLED', 'Cancelled'
@@ -144,6 +147,80 @@ class Ticket(models.Model):
             self.number = self.service.next_ticket_number()
         super().save(*args, **kwargs)
 
+    @property
+    def qr_payload(self):
+        """Code printed in the receipt QR: ``DDMMYY`` + the day's 4-digit serial.
+
+        The serial is the ticket's position among today's tickets (oldest
+        first), so it stays stable and is not tied to the category prefix.
+        Example: the 3rd ticket on 13 Dec 2026 is ``1312260003``.
+        """
+        when = self.created_at or timezone.now()
+        day = timezone.localtime(when).date()
+        start = timezone.make_aware(datetime.combine(day, dt_time.min))
+        end = start + timedelta(days=1)
+        same_day = Ticket.objects.filter(
+            created_at__gte=start, created_at__lt=end,
+        )
+        if self.pk is None:
+            serial = same_day.count() + 1
+        else:
+            serial = same_day.filter(id__lte=self.pk).count()
+        return f'{day:%d%m%y}{serial:04d}'
+
+    @classmethod
+    def from_qr_code(cls, code):
+        """Resolve a receipt QR code (``DDMMYY`` + serial) back to its ticket.
+
+        Returns ``None`` when the code is malformed, belongs to another day or
+        points past that day's ticket range.  Used by the feedback terminal's
+        QR scanner, so the QR never has to duplicate ``ticket_number``.
+        """
+        code = (code or '').strip()
+        if not re.fullmatch(r'\d{10}', code):
+            return None
+        try:
+            day = datetime.strptime(code[:6], '%d%m%y').date()
+        except ValueError:
+            return None
+        serial = int(code[6:])
+        if serial < 1:
+            return None
+
+        start = timezone.make_aware(datetime.combine(day, dt_time.min))
+        end = start + timedelta(days=1)
+        return (
+            cls.objects
+            .select_related('service', 'current_counter')
+            .filter(created_at__gte=start, created_at__lt=end)
+            .order_by('id')[serial - 1:serial]
+            .first()
+        )
+
+    @classmethod
+    def by_ticket_number(cls, ticket_number):
+        """Resolve a printed ``{prefix}{NNN}`` number, preferring today's ticket.
+
+        ``Service.next_ticket_number()`` restarts at 1 every day, so the same
+        number exists once per day and looking it up by number alone raises
+        ``MultipleObjectsReturned``.  The kiosk QR, the feedback page and manual
+        calls all mean the current visit, so today's ticket wins and the newest
+        one is the fallback.
+        """
+        tickets = (
+            cls.objects
+            .select_related('service', 'current_counter')
+            .filter(ticket_number__iexact=ticket_number)
+            .order_by('-id')
+        )
+        today = timezone.localdate()
+        start = timezone.make_aware(datetime.combine(today, dt_time.min))
+        end = start + timedelta(days=1)
+        return (
+            tickets.filter(created_at__gte=start, created_at__lt=end).first()
+            or tickets.first()
+        )
+
 
 class TicketCall(models.Model):
     ticket = models.ForeignKey(Ticket, on_delete=models.CASCADE, related_name='calls')
@@ -156,6 +233,19 @@ class TicketCall(models.Model):
     duration_seconds = models.PositiveIntegerField(
         default=0,
         help_text="Seconds the client spent at the station",
+    )
+    held = models.BooleanField(
+        default=False,
+        help_text="True while the client is parked at this counter (Hold)",
+    )
+    held_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="When the current hold started",
+    )
+    held_seconds = models.PositiveIntegerField(
+        default=0,
+        help_text="Total hold time, excluded from the station duration",
     )
     no_show = models.BooleanField(
         default=False,

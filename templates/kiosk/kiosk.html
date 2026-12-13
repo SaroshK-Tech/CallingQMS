@@ -81,7 +81,7 @@ async function getTicket(button) {
 
         if (response.ok) {
             showTicketPopup(data.ticket_number, data.created_at, data.feedback_url);
-            printReceipt(data.ticket_number, data.created_at, data.feedback_url);
+            printReceipt(data);
 
             setTimeout(function () {
                 setCategoryButtons(false, null);
@@ -113,7 +113,13 @@ function closeTicketPopup() {
     document.getElementById('ticketPopup').classList.remove('show');
 }
 
-function printReceipt(ticketNumber, datetime, feedbackUrl) {
+function printReceipt(data) {
+    var ticketNumber = data.ticket_number;
+    var datetime = data.created_at;
+    var feedbackUrl = data.feedback_url;
+    var qrUrl = data.qr_url;
+    var qrPayload = data.qr_payload;
+
     var iframe = document.createElement('iframe');
     iframe.style.cssText = 'position:fixed;top:-9999px;left:-9999px;width:1px;height:1px;';
     document.body.appendChild(iframe);
@@ -125,6 +131,16 @@ function printReceipt(ticketNumber, datetime, feedbackUrl) {
 
     var body = doc.body;
     var c = 'text-align:center;display:block;';
+
+    // Images load asynchronously: print only after the logo and the QR are in,
+    // otherwise the slip can come out with half the code (or none).
+    var pendingImages = 1;
+    function imageDone() {
+        pendingImages--;
+        if (pendingImages <= 0) {
+            setTimeout(doPrint, 100);
+        }
+    }
 
     // Thick line
     var d1 = doc.createElement('div');
@@ -163,6 +179,25 @@ function printReceipt(ticketNumber, datetime, feedbackUrl) {
     num.style.cssText = c + 'font-size:42px;font-weight:900;letter-spacing:4px;margin:0 0;';
     num.textContent = ticketNumber;
     body.appendChild(num);
+
+    // QR code (DDMMYY + daily serial): the feedback terminal scans this
+    // straight off the slip; the code below it can be typed in as a fallback.
+    if (qrUrl) {
+        var qr = doc.createElement('img');
+        qr.alt = qrPayload || 'Ticket QR code';
+        qr.style.cssText = c + 'width:34mm;height:34mm;margin:2mm auto 1mm;';
+        qr.onload = imageDone;
+        qr.onerror = imageDone;
+        pendingImages++;
+        qr.src = qrUrl;
+        body.appendChild(qr);
+    }
+    if (qrPayload) {
+        var qrText = doc.createElement('div');
+        qrText.style.cssText = c + 'font-size:11px;font-weight:bold;letter-spacing:1px;margin:0 0 2mm;';
+        qrText.textContent = qrPayload;
+        body.appendChild(qrText);
+    }
 
     // Thin line
     var d3 = doc.createElement('div');
@@ -205,8 +240,10 @@ function printReceipt(ticketNumber, datetime, feedbackUrl) {
 
     // Logo at the bottom
     var img = doc.createElement('img');
-    img.src = LOGO_URL;
     img.style.cssText = c + 'width:50mm;margin:0 auto;';
+    img.onload = imageDone;
+    img.onerror = imageDone;
+    img.src = LOGO_URL;
     body.appendChild(img);
 
     // Thick line
@@ -220,8 +257,13 @@ function printReceipt(ticketNumber, datetime, feedbackUrl) {
         setTimeout(function () { document.body.removeChild(iframe); }, 1000);
     }
 
-    img.onload = function () { setTimeout(doPrint, 100); };
-    img.onerror = function () { doPrint(); };
+    // If a cached image never fires load/error, print anyway after 2 s.
+    setTimeout(function () {
+        if (pendingImages > 0) {
+            pendingImages = 0;
+            doPrint();
+        }
+    }, 2000);
 }
 </script>
 {% endblock %}

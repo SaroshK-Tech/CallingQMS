@@ -209,6 +209,129 @@ class CallLifecycleTests(QueueTestCase):
         self.assertGreaterEqual(state['called'][0]['duration_seconds'], 0)
 
 
+class HoldAndCancelTests(QueueTestCase):
+    def test_hold_parks_the_client_and_recall_hold_resumes_the_same_call(self):
+        usual = self.ticket(self.usual)
+        call, _ = queueing.start_call(self.c1, usual)
+        TicketCall.objects.filter(id=call.id).update(
+            called_at=timezone.now() - timedelta(seconds=60)
+        )
+
+        held = queueing.hold_call(self.c1, usual)
+
+        self.assertTrue(held.held)
+        self.assertIsNone(queueing.active_call(self.c1))
+        self.assertNotIn(usual, queueing.waiting_queryset(self.c1))
+        self.assertEqual(
+            [item.ticket_id for item in queueing.held_calls(self.c1)], [usual.id]
+        )
+        state = queueing.build_dashboard_state(self.c1)
+        self.assertIsNone(state['active'])
+        self.assertEqual(state['held'][0]['ticket_number'], usual.ticket_number)
+
+        # Simulate the client sitting on hold for 30 seconds.
+        TicketCall.objects.filter(id=call.id).update(
+            held_at=timezone.now() - timedelta(seconds=30)
+        )
+
+        recalled = queueing.recall_held(self.c1, usual)
+
+        self.assertFalse(recalled.held)
+        self.assertEqual(recalled.recall_count, 1)
+        self.assertGreaterEqual(recalled.held_seconds, 30)
+        self.assertEqual(queueing.active_call(self.c1).ticket_id, usual.id)
+
+        finished = queueing.finish_call(self.c1, usual)
+        self.assertTrue(finished.served)
+        # 60s on station minus 30s on hold leaves roughly half a minute.
+        self.assertLess(finished.duration_seconds, 40)
+
+    def test_calling_a_held_ticket_resumes_it_instead_of_creating_a_new_call(self):
+        usual = self.ticket(self.usual)
+        call, _ = queueing.start_call(self.c1, usual)
+        queueing.hold_call(self.c1, usual)
+
+        resumed, reason = queueing.start_call(self.c1, usual)
+
+        self.assertEqual(reason, 'already')
+        self.assertEqual(resumed.id, call.id)
+        self.assertFalse(TicketCall.objects.get(id=call.id).held)
+        self.assertEqual(TicketCall.objects.filter(ticket=usual).count(), 1)
+
+    def test_any_counter_can_cancel_the_client_it_is_handling(self):
+        usual = self.ticket(self.usual)
+        queueing.start_call(self.c1, usual)
+
+        cancelled = queueing.cancel_ticket(self.c1, usual)
+
+        self.assertEqual(cancelled.status, Ticket.Status.CANCELLED)
+        self.assertFalse(queueing.open_calls().filter(ticket=usual).exists())
+        self.assertNotIn(usual, queueing.waiting_queryset(self.c2))
+
+    def test_a_counter_cannot_cancel_a_ticket_it_never_called(self):
+        usual = self.ticket(self.usual)
+
+        self.assertIsNone(queueing.cancel_ticket(self.c2, usual))
+        self.assertNotEqual(usual.status, Ticket.Status.CANCELLED)
+
+    def test_cancelling_a_held_client_closes_the_hold(self):
+        usual = self.ticket(self.usual)
+        call, _ = queueing.start_call(self.c1, usual)
+        queueing.hold_call(self.c1, usual)
+
+        queueing.cancel_ticket(self.c1, usual)
+
+        call.refresh_from_db()
+        self.assertTrue(call.cancelled)
+        self.assertFalse(call.held)
+        self.assertFalse(queueing.held_calls(self.c1).exists())
+
+    def test_no_show_list_is_exposed_in_the_dashboard_state(self):
+        usual = self.ticket(self.usual)
+        queueing.start_call(self.c1, usual)
+        queueing.mark_no_show(self.c1, usual)
+
+        state = queueing.build_dashboard_state(self.c1)
+
+        self.assertEqual(state['no_shows'][0]['ticket_number'], usual.ticket_number)
+        self.assertEqual(state['no_shows'][0]['no_show_count'], 1)
+
+
+class ManualCallActionTests(TestCase):
+    def setUp(self):
+        self.service = Service.objects.create(name='General', prefix='A', is_usual=True)
+        self.counter = Counter.objects.create(name='Counter 1', display_name='Counter 1')
+        self.user = User.objects.create_user('user1', password='user123')
+        CounterUser.objects.create(user=self.user, counter=self.counter)
+        self.client.force_login(self.user)
+
+    def post(self, payload):
+        return self.client.post(
+            '/counter/api/action/',
+            data=json.dumps(payload),
+            content_type='application/json',
+        )
+
+    def test_manual_call_resolves_the_ticket_number(self):
+        ticket = Ticket.objects.create(service=self.service, number=1)
+
+        response = self.post(
+            {'action': 'manual_call', 'ticket_number': ticket.ticket_number.lower()}
+        )
+
+        body = response.json()
+        self.assertEqual(body['type'], 'ok')
+        self.assertEqual(body['payloads'][0]['type'], 'ticket_called')
+        self.assertEqual(queueing.active_call(self.counter).ticket_id, ticket.id)
+
+    def test_manual_call_needs_a_ticket_number(self):
+        response = self.post({'action': 'manual_call', 'ticket_number': '  '})
+
+        body = response.json()
+        self.assertEqual(body['type'], 'action_error')
+        self.assertEqual(body['reason'], 'manual')
+
+
 class DashboardApiTests(QueueTestCase):
     def setUp(self):
         super().setUp()

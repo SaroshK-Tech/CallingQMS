@@ -204,7 +204,7 @@ namespace EqmsKiosk
             report.AppendLine("Receipt      : logo=" + config.PrintLogo + " datetime=" + config.PrintDateTime +
                 " category=" + config.PrintCategory + " feedback=" + config.PrintFeedback +
                 " wait=" + config.PrintWaitMessage + " footer=" + config.PrintFooter +
-                " ticketSize=" + config.TicketNumberScale + "%");
+                " qr=" + config.PrintQr + " ticketSize=" + config.TicketNumberScale + "%");
             report.AppendLine("Secret code  : " + config.SecretTapCount + " taps within " + config.SecretTapWindowMs + " ms");
             report.AppendLine("Shell mode   : " + (ShellManager.IsInstalledAsShell() ? "kiosk (explorer replaced)" : "explorer"));
             report.AppendLine("Administrator: " + ShellManager.IsAdministrator());
@@ -225,6 +225,7 @@ namespace EqmsKiosk
             report.AppendLine();
 
             report.AppendLine("Server check:");
+            byte[] qrImage = null;
             try
             {
                 using (KioskApi api = new KioskApi(config.ServerUrl))
@@ -243,6 +244,21 @@ namespace EqmsKiosk
             {
                 report.AppendLine("  FAILED - " + ex.Message);
             }
+            try
+            {
+                string payload = DateTime.Now.ToString("ddMMyy") + "0001";
+                using (KioskApi api = new KioskApi(config.ServerUrl))
+                {
+                    qrImage = api.GetQrPng(payload);
+                }
+                report.AppendLine("QR endpoint  : " + (qrImage == null
+                    ? "NO IMAGE - /api/qr/<payload>.png unavailable"
+                    : "OK - " + qrImage.Length + " byte PNG for " + payload));
+            }
+            catch (Exception ex)
+            {
+                report.AppendLine("QR endpoint  : FAILED - " + ex.Message);
+            }
 
             try
             {
@@ -251,6 +267,8 @@ namespace EqmsKiosk
                 sample.ServiceName = "General";
                 sample.When = DateTime.Now;
                 sample.FeedbackUrl = config.ServerUrl + "/feedback/A001/";
+                sample.QrPayload = DateTime.Now.ToString("ddMMyy") + "0001";
+                sample.QrPng = qrImage;
                 string preview = Path.Combine(KioskConfig.AppDir, "receipt_preview.png");
                 ReceiptPrinter.SavePreview(config, sample, preview);
                 report.AppendLine();

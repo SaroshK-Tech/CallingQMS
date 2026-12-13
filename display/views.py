@@ -73,6 +73,7 @@ def _active_calls():
             served=False,
             no_show=False,
             cancelled=False,
+            held=False,
         )
         .exclude(ticket__status=Ticket.Status.CANCELLED)
         .select_related('ticket', 'ticket__service', 'counter')

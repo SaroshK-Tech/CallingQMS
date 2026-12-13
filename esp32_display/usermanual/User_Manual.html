@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ESP Counter Display - Mini Fan-Fold Manual</title>
+  <style>
+    :root{
+      --ink:#1a2735; --muted:#5c6d7f; --line:#ced9e5; --soft:#f5f8fb;
+      --accent:#0b6b8f; --accent2:#18a3b8; --paper:#ffffff;
+      --ok:#1f8f5f; --warn:#c97a12;
+    }
+    *{box-sizing:border-box}
+    html,body{margin:0;padding:0;background:#dfe7ef;color:var(--ink);font:12px/1.45 "Segoe UI",Roboto,Arial,sans-serif}
+    .wrap{padding:18px 14px 28px}
+    h1{margin:0 0 4px;font-size:18px;color:#14283a}
+    .top{max-width:1400px;margin:0 auto 12px;display:flex;justify-content:space-between;gap:12px;align-items:flex-end;flex-wrap:wrap}
+    .top p{margin:0;color:var(--muted);font-size:12px}
+    .print-note{font-size:11px;color:#5b6d80;background:#eef4f8;border:1px solid #d3dde8;padding:8px 10px;border-radius:8px}
+
+    /* Fan-fold strip */
+    .sheet{max-width:1400px;margin:0 auto}
+    .fanfold{
+      display:flex;gap:0;overflow-x:auto;padding:10px 4px 10px;
+      align-items:stretch;
+    }
+    .sheet .fanfold + .fanfold{margin-top:10px;padding-top:10px;border-top:1px dashed #9aaabb}
+    .panel{
+      width:220px;min-width:220px;min-height:560px;background:var(--paper);
+      border:1px solid #cfd9e4;padding:14px 12px 12px;position:relative;
+      display:flex;flex-direction:column;
+    }
+    .panel + .panel{border-left:0}
+    .panel::before{
+      content:"";position:absolute;top:0;bottom:0;left:-1px;width:0;
+      border-left:2px dashed #aebccc;opacity:.7;
+    }
+    .panel:first-child::before{display:none}
+    .fold-label{
+      position:absolute;top:6px;right:8px;font-size:8px;color:#8a98a8;letter-spacing:.06em;text-transform:uppercase;
+    }
+    .pno{
+      margin-top:auto;padding-top:10px;font-size:9px;color:#7f8ea0;display:flex;justify-content:space-between;gap:8px;
+      border-top:1px solid #e3e9ef;
+    }
+    .kicker{font-size:8px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:var(--accent);margin-bottom:5px}
+    h2{font-size:20px;line-height:1.15;margin:0 0 8px;color:#122433}
+    h3{font-size:11px;margin:10px 0 5px;color:#18344b}
+    p{margin:0 0 8px}
+    .small{font-size:10px;color:var(--muted)}
+    .brand{display:flex;align-items:center;gap:8px;margin-bottom:18px}
+    .mark{width:30px;height:30px;border-radius:8px;background:linear-gradient(135deg,var(--accent),var(--accent2));color:#fff;display:grid;place-items:center;font-weight:800;font-size:14px}
+    .bname{font-size:8px;letter-spacing:.12em;text-transform:uppercase;color:var(--accent);font-weight:700;line-height:1.3}
+    .cover{
+      background:linear-gradient(180deg,#f8fcff 0%,#edf6fa 100%);
+    }
+    .cover h2{font-size:24px;margin-top:10px}
+    .cover .sub{font-size:11px;color:var(--muted);margin-bottom:12px}
+    .tag{display:inline-block;padding:5px 8px;border-radius:999px;background:#e2f1f6;border:1px solid #cce3ec;color:#0a607a;font-size:9px;font-weight:700;margin-top:6px}
+    .imgbox{
+      background:#f7fafc;border:1px solid #d8e3ee;border-radius:8px;padding:6px;margin:6px 0;text-align:center;
+    }
+    .imgbox img{display:block;width:100%;height:auto;border-radius:5px}
+    .imgbox.dark{background:#171717;border-color:#2a2a2a}
+    .imgbox.dark img{border-radius:4px}
+    .cap{font-size:9px;color:var(--muted);margin-top:5px;line-height:1.3}
+    .imgrow{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+    .imgrow.three{grid-template-columns:1fr 1fr 1fr;gap:6px}
+    .pill{display:inline-block;padding:2px 7px;border-radius:999px;background:#edf4f8;border:1px solid #d6e4ef;font-size:9px;font-weight:700;color:#2f4f68;margin:2px 2px 0 0}
+    .note{background:#f2f8fc;border:1px solid #d5e6f2;border-left:4px solid var(--accent);border-radius:6px;padding:8px 9px;font-size:10px;color:#2c4458;margin:8px 0}
+    .note.warn{background:#fff9f1;border-color:#f0dfc4;border-left-color:#e09a2e}
+    .note.ok{background:#f2fbf7;border-color:#d0e8d9;border-left-color:var(--ok)}
+    .steps{margin:6px 0 0;padding:0;list-style:none;counter-reset:s}
+    .steps li{counter-increment:s;position:relative;padding:0 0 8px 28px;font-size:10px;color:#2a3d50}
+    .steps li::before{
+      content:counter(s);position:absolute;left:0;top:0;width:18px;height:18px;border-radius:50%;
+      background:linear-gradient(135deg,var(--accent),var(--accent2));color:#fff;font-size:9px;font-weight:700;
+      display:grid;place-items:center;
+    }
+    .steps li strong{color:#13283c}
+    table{width:100%;border-collapse:collapse;font-size:9px;margin:6px 0}
+    th,td{padding:5px 4px;border-bottom:1px solid #e2e9f0;vertical-align:top;text-align:left}
+    th{font-size:8px;color:#5a6d80;text-transform:uppercase;letter-spacing:.05em;border-bottom:2px solid #d5e0eb}
+    .kbd{font-family:Consolas,monospace;background:#f0f4f8;border:1px solid #d5dde7;border-bottom-width:2px;padding:0 4px;border-radius:4px;font-size:9px;white-space:nowrap}
+    ul{margin:4px 0 0 14px;padding:0}
+    li{margin:0 0 5px;font-size:10px}
+    .stategrid{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:6px 0}
+    .state{border:1px solid #dbe5ef;border-radius:7px;padding:5px;background:#fbfdff;text-align:center}
+    .state svg{width:100%;height:auto;display:block}
+    .state .sl{font-size:8px;font-weight:700;color:#294055;margin-top:4px}
+    .state .sd{font-size:7.5px;color:#6a7c8e;line-height:1.3}
+
+    /* screen helper */
+    .screen-hint{max-width:1400px;margin:0 auto 8px;font-size:11px;color:#607183}
+
+    .copy-label{max-width:1400px;margin:8px auto 0;font-size:11px;color:#607183;font-weight:600}
+    @media print{
+      @page{size:A4 landscape;margin:5mm}
+      html,body{background:#fff;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+      .wrap{padding:0}
+      .top,.screen-hint,.copy-label{display:none !important}
+      .sheet{max-width:none}
+      .fanfold{overflow:visible;padding:0;gap:0;max-width:none;margin:0}
+      .sheet .fanfold + .fanfold{margin-top:2mm;padding-top:0;border-top:1px dashed #9aaabb}
+      .panel{
+        width:47.8mm;min-width:47.8mm;min-height:96mm;padding:3mm 2.8mm 2mm;
+        page-break-inside:avoid;break-inside:avoid;overflow:visible;
+      }
+      .brand{margin-bottom:4px}
+      .mark{width:18px;height:18px;font-size:9px;border-radius:6px}
+      .bname{font-size:5.5pt}
+      .kicker{margin-bottom:2px}
+      .cover h2{font-size:11.5pt;margin-top:2px;margin-bottom:3px}
+      h2{font-size:9.5pt;margin-bottom:3px}
+      h3{font-size:6.5pt;margin:3px 0 2px}
+      body,.steps li,li,p,td{font-size:5.4pt;line-height:1.25}
+      th,.cap,.pno,.small,.state .sl,.state .sd,.note,.pill,.kbd{font-size:4.9pt;line-height:1.25}
+      .imgbox{padding:2px;margin:2px 0}
+      .imgrow{gap:3px}
+      .stategrid{gap:2px;margin:2px 0}
+      .state{padding:3px}
+      .note{padding:3px 4px;margin:3px 0}
+      .steps li{padding:0 0 3px 16px}
+      .steps li::before{width:12px;height:12px;font-size:6.5px}
+      table{margin:2px 0}
+      th,td{padding:1.5px 2px}
+      .pno{padding-top:3px;margin-top:auto}
+      .tag{font-size:5.5pt;padding:1px 4px}
+      .cover .sub{font-size:6pt;margin-bottom:4px}
+      ul{margin:2px 0 0 10px}
+      li{margin-bottom:2px}
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="top">
+      <div>
+        <h1>ESP Counter Display &mdash; Mini Fan-Fold Manual</h1>
+        <p>Compact accordion-fold user guide. Use the dashed lines as fold guides.</p>
+      </div>
+      <div class="print-note"><strong>Print tip:</strong> Print on <strong>A4 landscape</strong> (100% scale). Cut the strip, then fold along the dashed lines (accordion / fan fold).</div>
+    </div>
+    <div class="screen-hint">On screen: scroll horizontally to view all panels. On paper: 1 mini fan-fold manual (compact size).</div>
+
+  <div class="sheet">
+    <div class="fanfold">
+
+      <!-- PANEL 1: COVER -->
+      <section class="panel cover">
+        <span class="fold-label">Panel 1 / Front</span>
+        <div class="brand">
+          <div class="mark">Q</div>
+          <div class="bname">EQMS<br>AlgoriSync</div>
+        </div>
+        <div class="kicker">User Manual</div>
+        <h2>ESP Counter Display</h2>
+        <p class="sub">Mini guide for setup and daily use of the LED counter display.</p>
+        <div class="imgbox dark">
+          <img src="reference.jpeg" alt="ESP counter display showing ticket number">
+          <div class="cap" style="color:#aab7c3">Shows the current ticket number at the counter.</div>
+        </div>
+        <div>
+          <span class="tag">Wi-Fi Setup</span>
+          <span class="tag">Plug &amp; Play</span>
+        </div>
+        <div class="pno"><span>EQMS Counter Display</span><span>Front</span></div>
+      </section>
+
+      <!-- PANEL 2: DEVICE VIEWS -->
+      <section class="panel">
+        <span class="fold-label">Panel 2</span>
+        <div class="kicker">Device Views</div>
+        <h2>Know the display</h2>
+        <p class="small">The LED panel shows the ticket number called by the counter.</p>
+
+        <div class="imgbox">
+          <img src="front%20view.png" alt="Front view of the ESP counter display">
+          <div class="cap"><strong>Front view</strong> &mdash; LED display facing the customer.</div>
+        </div>
+
+        <div class="imgrow">
+          <div class="imgbox">
+            <img src="left.png" alt="Left side view of the ESP counter display">
+            <div class="cap"><strong>Left view</strong></div>
+          </div>
+          <div class="imgbox">
+            <img src="right.png" alt="Right side view of the ESP counter display">
+            <div class="cap"><strong>Right view</strong></div>
+          </div>
+        </div>
+
+        <div class="note" style="margin-top:8px;">
+          <strong>Config button:</strong> Hold the config button for about <strong>1.5 seconds</strong> while the display is running to open setup mode.
+        </div>
+        <div class="pno"><span>Device views</span><span>2</span></div>
+      </section>
+
+      <!-- PANEL 3: WHAT IT SHOWS -->
+      <section class="panel">
+        <span class="fold-label">Panel 3</span>
+        <div class="kicker">At a Glance</div>
+        <h2>What it shows</h2>
+        <p class="small">The display updates automatically over Wi-Fi when the counter calls a ticket.</p>
+
+        <div class="stategrid">
+          <div class="state">
+            <svg viewBox="0 0 180 64" role="img" aria-label="Ticket number shown">
+              <rect x="2" y="2" rx="6" width="176" height="60" fill="#1a1a1a"/>
+              <rect x="8" y="8" rx="3" width="164" height="48" fill="#120a08"/>
+              <text x="90" y="41" text-anchor="middle" font-family="Arial Black,Arial,sans-serif" font-size="30" font-weight="900" fill="#ff5a2b">A-012</text>
+            </svg>
+            <div class="sl">Ticket number</div>
+            <div class="sd">A ticket is being served.</div>
+          </div>
+          <div class="state">
+            <svg viewBox="0 0 180 64" role="img" aria-label="Idle display">
+              <rect x="2" y="2" rx="6" width="176" height="60" fill="#1a1a1a"/>
+              <rect x="8" y="8" rx="3" width="164" height="48" fill="#120a08"/>
+              <text x="90" y="42" text-anchor="middle" font-family="Arial Black,Arial,sans-serif" font-size="32" font-weight="900" fill="#ff5a2b">---</text>
+            </svg>
+            <div class="sl">Idle</div>
+            <div class="sd">No active ticket.</div>
+          </div>
+          <div class="state">
+            <svg viewBox="0 0 180 64" role="img" aria-label="Setup mode">
+              <rect x="2" y="2" rx="6" width="176" height="60" fill="#1a1a1a"/>
+              <rect x="8" y="8" rx="3" width="164" height="48" fill="#120a08"/>
+              <text x="90" y="40" text-anchor="middle" font-family="Arial Black,Arial,sans-serif" font-size="24" font-weight="900" fill="#ff5a2b">SETUP</text>
+            </svg>
+            <div class="sl">Setup mode</div>
+            <div class="sd">Ready to configure.</div>
+          </div>
+          <div class="state">
+            <svg viewBox="0 0 180 64" role="img" aria-label="No server found">
+              <rect x="2" y="2" rx="6" width="176" height="60" fill="#1a1a1a"/>
+              <rect x="8" y="8" rx="3" width="164" height="48" fill="#120a08"/>
+              <text x="90" y="33" text-anchor="middle" font-family="Arial Black,Arial,sans-serif" font-size="13" font-weight="900" fill="#ff5a2b">NO SERVER</text>
+              <text x="90" y="50" text-anchor="middle" font-family="Arial Black,Arial,sans-serif" font-size="13" font-weight="900" fill="#ff5a2b">FOUND</text>
+            </svg>
+            <div class="sl">No server</div>
+            <div class="sd">Check Wi-Fi/server.</div>
+          </div>
+        </div>
+
+        <h3>Normal behavior</h3>
+        <ul>
+          <li>New call: ticket number shows and flashes briefly.</li>
+          <li>Recall: number flashes again.</li>
+          <li>No active ticket: shows <span class="kbd">---</span>.</li>
+          <li>After power loss: restarts and reconnects automatically.</li>
+        </ul>
+        <div class="pno"><span>Display states</span><span>3</span></div>
+      </section>
+
+      <!-- PANEL 4: SETUP -->
+      <section class="panel">
+        <span class="fold-label">Panel 4</span>
+        <div class="kicker">First-Time Setup</div>
+        <h2>Set up the display</h2>
+        <ol class="steps">
+          <li><strong>Power on</strong> the display. A new device shows <span class="kbd">SETUP</span>.</li>
+          <li><strong>Connect your phone/laptop</strong> to the display Wi-Fi:
+            <div style="margin-top:4px">
+              <span class="pill">EQMS-Display-XXXX</span>
+              <span class="pill">Password: eqms1234</span>
+            </div>
+          </li>
+          <li><strong>Open the setup page</strong> in a browser: <span class="kbd">http://192.168.4.1</span></li>
+          <li><strong>Enter settings</strong> (Wi-Fi, server, counter ID, font size, brightness).</li>
+          <li><strong>Press <span class="kbd">Save &amp; restart</span>.</strong> The display will join Wi-Fi and connect to EQMS.</li>
+        </ol>
+
+        <div class="note warn">
+          <strong>Need setup again?</strong> Hold the config button for <strong>1.5 seconds</strong> while the display is running.
+        </div>
+        <div class="note ok">
+          <strong>Tip:</strong> The setup page is also available at the device's IP address on your network.
+        </div>
+        <div class="pno"><span>Setup</span><span>4</span></div>
+      </section>
+
+      <!-- PANEL 5: SETTINGS -->
+      <section class="panel">
+        <span class="fold-label">Panel 5</span>
+        <div class="kicker">Setup Page</div>
+        <h2>Settings</h2>
+        <table>
+          <tr><th>Field</th><th>What to enter</th></tr>
+          <tr><td><strong>Network name (SSID)</strong></td><td>Your Wi-Fi name. Pick from list or type it.</td></tr>
+          <tr><td><strong>Wi-Fi password</strong></td><td>Your Wi-Fi password. Leave blank to keep saved password.</td></tr>
+          <tr><td><strong>Server IP / hostname</strong></td><td>EQMS server address, e.g. <span class="kbd">192.168.1.10</span>.</td></tr>
+          <tr><td><strong>Port</strong></td><td>Usually <span class="kbd">8000</span>.</td></tr>
+          <tr><td><strong>Counter ID</strong></td><td>The counter number this display belongs to in EQMS.</td></tr>
+          <tr><td><strong>Font size</strong></td><td><strong>2x</strong> is normal and fills the panel nicely.</td></tr>
+          <tr><td><strong>Brightness</strong></td><td>0% to 100%.</td></tr>
+        </table>
+
+        <h3>Buttons</h3>
+        <table>
+          <tr><th>Button</th><th>Use</th></tr>
+          <tr><td><strong>Save &amp; restart</strong></td><td>Saves all settings and restarts. Use for Wi-Fi/server/counter changes.</td></tr>
+          <tr><td><strong>Apply display settings</strong></td><td>Applies brightness/font size immediately (no restart).</td></tr>
+          <tr><td><strong>Restart</strong></td><td>Reboots the device.</td></tr>
+          <tr><td><strong>Factory reset</strong></td><td>Erases saved settings and opens setup mode.</td></tr>
+        </table>
+        <div class="pno"><span>Settings</span><span>5</span></div>
+      </section>
+
+      <!-- PANEL 6: TROUBLESHOOTING -->
+      <section class="panel">
+        <span class="fold-label">Panel 6 / Back</span>
+        <div class="kicker">Help</div>
+        <h2>Troubleshooting</h2>
+        <table>
+          <tr><th>Problem</th><th>What to do</th></tr>
+          <tr><td>Display is blank</td><td>Check power. Make sure brightness is not 0%.</td></tr>
+          <tr><td>Shows <span class="kbd">---</span> but ticket was called</td><td>Check Counter ID matches the correct EQMS counter. Make sure call is for today.</td></tr>
+          <tr><td>Shows <span class="kbd">NO SERVER FOUND</span></td><td>Check server IP/port, Wi-Fi connection, and that EQMS server is running.</td></tr>
+          <tr><td>Can't open setup page</td><td>Connect to <span class="kbd">EQMS-Display-XXXX</span> Wi-Fi, then open <span class="kbd">192.168.4.1</span>.</td></tr>
+          <tr><td>Setup Wi-Fi not visible</td><td>Hold config button for 1.5 seconds, or use Factory reset from setup page.</td></tr>
+          <tr><td>Ticket looks cut off</td><td>Set font size to <strong>2x</strong>.</td></tr>
+          <tr><td>Need to start over</td><td>Press <strong>Factory reset</strong> on setup page.</td></tr>
+        </table>
+
+        <div class="note">
+          <strong>Quick check:</strong> Server IP + Port + Counter ID must match your EQMS setup.
+        </div>
+
+        <div style="margin-top:10px;text-align:center;">
+          <div class="imgbox dark" style="padding:5px;">
+            <img src="reference.jpeg" alt="ESP counter display panel" style="max-width:100%;">
+          </div>
+          <p class="small" style="margin-top:6px;"><strong>EQMS ESP Counter Display</strong><br>Mini Fan-Fold User Manual</p>
+        </div>
+        <div class="pno"><span>Support</span><span>Back</span></div>
+      </section>
+
+
+  </div>
+</body>
+</html>

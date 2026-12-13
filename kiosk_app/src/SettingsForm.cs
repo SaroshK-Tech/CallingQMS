@@ -25,6 +25,7 @@ namespace EqmsKiosk
         private readonly CheckBox _printFeedback = new CheckBox();
         private readonly CheckBox _printWaitMessage = new CheckBox();
         private readonly CheckBox _printFooter = new CheckBox();
+        private readonly CheckBox _printQr = new CheckBox();
         private readonly TextBox _waitMessage = new TextBox();
         private readonly NumericUpDown _ticketScale = new NumericUpDown();
         private readonly TextBox _footerText = new TextBox();
@@ -182,6 +183,12 @@ namespace EqmsKiosk
             _printFooter.Checked = config.PrintFooter;
             receiptGroup.Controls.Add(_printFooter);
 
+            _printQr.Text = "QR code";
+            _printQr.Location = new Point(380, 50);
+            _printQr.Size = new Size(180, 24);
+            _printQr.Checked = config.PrintQr;
+            receiptGroup.Controls.Add(_printQr);
+
             Label waitLabel = new Label();
             waitLabel.Text = "Wait text";
             waitLabel.Location = new Point(14, 84);
@@ -201,14 +208,14 @@ namespace EqmsKiosk
 
             _ticketScale.Location = new Point(150, 116);
             _ticketScale.Size = new Size(80, 26);
-            _ticketScale.Minimum = 50;
-            _ticketScale.Maximum = 400;
-            _ticketScale.Increment = 10;
-            _ticketScale.Value = Math.Min(400, Math.Max(50, config.TicketNumberScale));
+            _ticketScale.Minimum = 20;
+            _ticketScale.Maximum = 100;
+            _ticketScale.Increment = 5;
+            _ticketScale.Value = Math.Min(100, Math.Max(20, config.TicketNumberScale));
             receiptGroup.Controls.Add(_ticketScale);
 
             Label scaleHint = new Label();
-            scaleHint.Text = "% (100 = default, higher = bigger)";
+            scaleHint.Text = "% of receipt width (100 = full width)";
             scaleHint.ForeColor = Color.Gray;
             scaleHint.Font = new Font("Segoe UI", 8.5f);
             scaleHint.Location = new Point(240, 121);
@@ -528,6 +535,7 @@ namespace EqmsKiosk
             probe.PrintFeedback = _printFeedback.Checked;
             probe.PrintWaitMessage = _printWaitMessage.Checked;
             probe.PrintFooter = _printFooter.Checked;
+            probe.PrintQr = _printQr.Checked;
             probe.WaitMessage = _waitMessage.Text.Trim();
             probe.FooterText = _footerText.Text.Trim();
             probe.TicketNumberScale = (int)_ticketScale.Value;
@@ -593,6 +601,7 @@ namespace EqmsKiosk
             _config.PrintFeedback = _printFeedback.Checked;
             _config.PrintWaitMessage = _printWaitMessage.Checked;
             _config.PrintFooter = _printFooter.Checked;
+            _config.PrintQr = _printQr.Checked;
             _config.WaitMessage = _waitMessage.Text.Trim().Length == 0 ? "Please be patient and wait for your turn" : _waitMessage.Text.Trim();
             _config.FooterText = _footerText.Text.Trim();
             _config.TicketNumberScale = (int)_ticketScale.Value;

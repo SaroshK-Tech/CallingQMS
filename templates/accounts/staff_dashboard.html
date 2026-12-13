@@ -1,0 +1,125 @@
+{% extends "base.html" %}
+
+{% block title %}Staff Dashboard - EQMS{% endblock %}
+
+{% block content %}
+<div class="staff">
+    <header class="staff-header">
+        <div class="staff-brand">
+            <span class="staff-brand-title">EQMS</span>
+            <span class="staff-brand-sub">Staff dashboard</span>
+        </div>
+        <div class="staff-user">
+            <span class="staff-username">{{ request.user.get_full_name|default:request.user.username }}</span>
+            {% if request.user.is_superuser %}
+            <a href="{% url 'admin:index' %}" class="staff-link">Admin</a>
+            {% endif %}
+            <a href="{% url 'logout' %}" class="staff-link">Logout</a>
+        </div>
+    </header>
+
+    <nav class="staff-periods" aria-label="Reporting period">
+        {% for key, info in periods.items %}
+        <a href="{% url 'staff_dashboard' %}?period={{ key }}"
+           class="staff-period{% if key == period %} is-active{% endif %}">{{ info.0 }}</a>
+        {% endfor %}
+    </nav>
+
+    <section class="staff-summary">
+        <article class="staff-summary-card">
+            <span class="staff-summary-label">Feedbacks</span>
+            <span class="staff-summary-value">{{ feedback_stats.total|default:0 }}</span>
+            <span class="staff-summary-sub">{{ period_label }}</span>
+        </article>
+        <article class="staff-summary-card">
+            <span class="staff-summary-label">Average rating</span>
+            <span class="staff-summary-value">{{ feedback_avg_rating }}<small>/5</small></span>
+            <span class="staff-summary-sub">Collected feedback</span>
+        </article>
+        <article class="staff-summary-card">
+            <span class="staff-summary-label">Station users</span>
+            <span class="staff-summary-value">{{ user_rows|length }}</span>
+            <span class="staff-summary-sub">Counter logins</span>
+        </article>
+    </section>
+
+    <section class="staff-card">
+        <div class="staff-card-head">
+            <h2>Average time per user</h2>
+            <span>{{ period_label }}</span>
+        </div>
+        <div class="staff-table-wrap">
+            <table class="staff-table">
+                <thead>
+                    <tr>
+                        <th>User</th>
+                        <th>Counter</th>
+                        <th class="is-num">Clients</th>
+                        <th class="is-num">Avg. serving time</th>
+                        <th class="is-num">Feedbacks</th>
+                        <th class="is-num">Avg. rating</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in user_rows %}
+                    <tr>
+                        <td>{{ row.user.get_full_name|default:row.user.username }}</td>
+                        <td>{{ row.counter.display_name|default:row.counter.name }}</td>
+                        <td class="is-num">{{ row.calls }}</td>
+                        <td class="is-num staff-strong">{{ row.avg_duration }}</td>
+                        <td class="is-num">{{ row.feedbacks }}</td>
+                        <td class="is-num">{% if row.feedbacks %}{{ row.avg_rating }} / 5{% else %}—{% endif %}</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="6" class="staff-empty">No station logins yet.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </section>
+
+    <section class="staff-card">
+        <div class="staff-card-head">
+            <h2>Feedbacks</h2>
+            <span>{{ period_label }}</span>
+        </div>
+        <div class="staff-table-wrap">
+            <table class="staff-table">
+                <thead>
+                    <tr>
+                        <th>When</th>
+                        <th>Ticket</th>
+                        <th>Category</th>
+                        <th>Counter</th>
+                        <th class="is-num">Rating</th>
+                        <th>Comment</th>
+                        <th>Source</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for feedback in feedbacks %}
+                    <tr>
+                        <td class="staff-nowrap">{{ feedback.created_at|date:"d M Y H:i" }}</td>
+                        <td>
+                            <a href="{% url 'public_feedback' feedback.ticket.ticket_number %}">{{ feedback.ticket.ticket_number }}</a>
+                        </td>
+                        <td>{{ feedback.ticket.service.name }}</td>
+                        <td>{% if feedback.counter %}{{ feedback.counter.display_name|default:feedback.counter.name }}{% else %}—{% endif %}</td>
+                        <td class="is-num staff-strong">{{ feedback.rating }} / 5</td>
+                        <td class="staff-comment">{{ feedback.comment|default:"—" }}</td>
+                        <td class="staff-nowrap">{{ feedback.get_source_display }}</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="7" class="staff-empty">No feedback in this period.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </section>
+
+    <p class="staff-note">
+        Staff accounts belong to the <strong>{{ staff_group }}</strong> group and do not get Django admin access.
+        SuperAdmins use the Admin link above for full database access.
+    </p>
+</div>
+{% endblock %}

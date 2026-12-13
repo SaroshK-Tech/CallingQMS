@@ -521,7 +521,7 @@ void handleWsMessage(const char *json, size_t length) {
     lastFlashVisible = true;
     Serial.printf("[EQMS] %s: %s\n", type.c_str(), number.c_str());
   } else if (type == "ticket_served" || type == "ticket_no_show" ||
-             type == "ticket_cancelled") {
+             type == "ticket_held" || type == "ticket_cancelled") {
     if (currentTicket == number) {
       currentTicket = "";
     }

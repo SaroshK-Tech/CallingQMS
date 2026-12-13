@@ -37,7 +37,17 @@ beyond .NET Framework 4.x, which ships with every Windows 10/11 install).
 | Endpoint | Used for |
 |----------|----------|
 | `GET /api/services/` | Active categories (`id`, `name`, `label`, `prefix`) and the on-screen branding, polled every `PollSeconds` |
-| `POST /api/generate/` | Dispenses the ticket: returns `ticket_number`, `service`, `created_at`, `feedback_url` |
+| `POST /api/generate/` | Dispenses the ticket: returns `ticket_number`, `service`, `created_at`, `feedback_url`, `qr_payload`, `qr_url` |
+| `GET /api/ticket/<ticket_number>/qr.png` | Receipt QR image (PNG), generated server-side after dispensing |
+| `GET /api/qr/<payload>.png` | QR for a 10-digit receipt payload, used only by the test print and `--diagnose` |
+
+The receipt QR (`PrintQr`) encodes `DDMMYY` + the day's 4-digit serial, and is
+read by the feedback terminal (`/feedback/screen/`) through a keyboard-wedge QR
+scanner attached to the display PC. The EXE downloads it from the configured
+`ServerUrl` (not the absolute `qr_url` in the reply), so a proxy or host rewrite
+cannot point the download at an unreachable host. If the download still fails,
+the numeric code prints on its own and the ticket is dispensed normally; the
+feedback terminal accepts that code typed in.
 
 Both endpoints are served by the Django app (`kiosk/views.py`), so the kiosk EXE needs
 the EQMS server reachable over the LAN. Nothing else on the PC has to be installed.
@@ -129,9 +139,10 @@ Settings are stored in `kiosk_app.ini` **next to the EXE**:
 | `PrintFeedback` | `False` | Print the feedback heading + link |
 | `PrintWaitMessage` | `True` | Print the wait message under the ticket number |
 | `PrintFooter` | `True` | Print the AlgoriSync logo at the bottom of the receipt |
+| `PrintQr` | `True` | Print the receipt QR code (`DDMMYY` + the day's 4-digit serial, e.g. `1312263001`) |
 | `WaitMessage` | `Please be patient and wait for your turn` | Text of the wait line |
 | `FooterText` | `Powered by AlgoriSync` | Text under the AlgoriSync logo on the **kiosk screen** (not printed) |
-| `TicketNumberScale` | `150` | Printed ticket number size as a percentage of the default (`50`–`400`; ESC/POS snaps to whole magnifications, up to 8x) |
+| `TicketNumberScale` | `100` | Printed ticket number width as a percentage of the receipt width (`20`–`100`; `100` = full width) |
 | `SecretTapCount` | `5` | Taps on the logo needed to unlock service mode |
 | `SecretTapWindowMs` | `3000` | Taps must happen inside this window (ms) |
 | `SecretPin` | `2468` | PIN asked after the tap code (**change it before deployment**) |
@@ -220,10 +231,11 @@ configuration choice, not a code change:
 | 1 | Client logo, **full paper width** (empty border trimmed so the artwork fills 58/80 mm) | `PrintLogo` |
 | 2 | Small-font row: **date `DD-MMM-YYYY` on the left, time `HH:MM:SS AM/PM` on the right** | `PrintDateTime` |
 | 3 | **Ticket number**, centred, sized by `TicketNumberScale` (auto-shrinks to fit the width) | always printed |
-| 4 | *Please be patient and wait for your turn* (editable `WaitMessage`, wrapped on word boundaries) | `PrintWaitMessage` |
-| 5 | Category name | `PrintCategory` |
-| 6 | Feedback heading + link | `PrintFeedback` (off by default) |
-| 7 | AlgoriSync logo (about a third of the paper width) | `PrintFooter` |
+| 4 | **QR code** with its numeric code underneath (`DDMMYY` + the day's 4-digit serial, e.g. `1312263001`) | `PrintQr` |
+| 5 | *Please be patient and wait for your turn* (editable `WaitMessage`, wrapped on word boundaries) | `PrintWaitMessage` |
+| 6 | Category name | `PrintCategory` |
+| 7 | Feedback heading + link | `PrintFeedback` (off by default) |
+| 8 | AlgoriSync logo (about a third of the paper width) | `PrintFooter` |
 
 Both engines render the same layout in the same order. GDI draws it directly and applies
 a page transform so the slip prints rotated 180° (client logo at the bottom, AlgoriSync
@@ -233,9 +245,10 @@ upside-down command rotates images but leaves characters upright on many clones.
 Two details keep a full-width 80 mm ticket quick: blank gaps between blocks go out as
 `ESC J` paper feeds instead of blank dot lines, and the image is sent in 64-row bands so
 the printer starts before the whole image has arrived. `--diagnose` writes
-`receipt_preview.png` exactly as the ESC/POS engine prints it **and** reports the size of
-the generated ESC/POS stream without printing anything, so the layout can be checked on a
-PC with no printer.
+`receipt_preview.png` exactly as the ESC/POS engine prints it (including the test
+QR) **and** reports the size of the generated ESC/POS stream without printing
+anything, so the layout can be checked on a PC with no printer. The text-only
+ESC/POS fallback also carries the QR image and its numeric code.
 
 ## Printing
 
@@ -325,8 +338,8 @@ right-click the EXE → *Properties* → *Unblock*). That prompt never appears a
 | `--config` | Open the settings window, then start the kiosk |
 | `--server http://IP:8000` | Set and save the server URL, then start the kiosk |
 | `--paper 58` / `--paper 80` | Set and save the receipt paper width (`58mm`/`80mm` also accepted). Alone it confirms and exits; with `--print-test` it prints the test receipt on that roll |
-| `--print-test` | Print a sample receipt and exit |
-| `--diagnose` | Write `kiosk_diagnose.txt` (server reachability, categories, printers, shell state, receipt options), render `receipt_preview.png` and smoke-test the ESC/POS stream; print nothing |
+| `--print-test` | Print a sample receipt (including the QR block) and exit |
+| `--diagnose` | Write `kiosk_diagnose.txt` (server reachability, categories, printers, shell state, receipt options, QR endpoint), render `receipt_preview.png` with the test QR and smoke-test the ESC/POS stream; print nothing |
 | `--install-shell` | Make this EXE the Windows shell (elevates via UAC) |
 | `--restore-shell` | Put the previous shell back (elevates via UAC) |
 
@@ -351,6 +364,7 @@ tap code instead of starting another window.
 | `Ticket failed: …` | Server rejected `POST /api/generate/` (inactive category, DB error). The message comes from the server. |
 | `Print failed: …` | No printer selected/installed, printer offline, or wrong engine. Service mode → select printer → **Test print**. |
 | Receipt is cut off or too small | Wrong `PaperWidthMm` (80 vs 58) or engine; try `Gdi` for non-Epson printers. |
+| QR missing from the receipt | Tick **Receipt – QR code** (`PrintQr`), then **Test print**; the test receipt now prints the QR block too. `--diagnose` reports a `QR endpoint` line — if it says `NO IMAGE`, the server is old or unreachable, so redeploy the Django app and restart Daphne. A missing image still prints the numeric code. |
 | 80 mm tickets print slowly | Thermal printers print images (logo + text as dots) slower than plain text, and an 80 mm slip carries ~50 % more dots per line. The app already prints blank gaps as fast paper feeds and streams the image in 64-row bands (`ReceiptPrinter.RasterBandRows`). If it is still slow, raise the printer's own speed in its driver/settings, check the cable (a USB-serial adapter stuck at 9600 baud is very slow) or try `PrintMode=Gdi`. |
 | Client logo missing on screen/receipt | `ClientLogo` path is wrong or the file was moved; pick it again in settings (the screen falls back to the bundled AlgoriSync logo, the receipt just omits it). |
 | Date/time or wait text missing on the receipt | The matching block is switched off in **Receipt – what to print** (`PrintDateTime`, `PrintWaitMessage`). |
@@ -366,4 +380,6 @@ tap code instead of starting another window.
 Both front-ends use the same Django backend and the same ticket rules; they can run side
 by side (browser kiosk at `/`, EXE on the tablet/PC). The EXE does not use the HTML page,
 so styling changes in `templates/kiosk/kiosk.html` or `static/css` do not affect it —
-its look is painted in `KioskForm.cs`.
+its look is painted in `KioskForm.cs`. Both print the same receipt QR: the browser
+receipt (`printReceipt` in `kiosk.html`) draws `qr_url` straight from the
+`/api/generate/` reply, the EXE downloads it and prints it as a dot image.

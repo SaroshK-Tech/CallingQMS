@@ -1,0 +1,115 @@
+{% extends "base.html" %}
+{% load static %}
+
+{% block title %}Feedback{% if ticket %} - {{ ticket.ticket_number }}{% endif %}{% endblock %}
+
+{% block content %}
+<div class="fb-terminal">
+    <img class="fb-terminal-logo" src="{% static 'images/logo01.png' %}" alt="AlgoriSync">
+
+    {% if not_found %}
+    <div class="fb-done-icon is-warn">?</div>
+    <h1>Ticket not recognised</h1>
+    <p class="fb-terminal-sub">
+        We could not find a ticket for <strong>{{ code }}</strong>.<br>
+        Please scan the QR code on your receipt again.
+    </p>
+    <p class="fb-terminal-hint">Tip: the code starts with the date, then the ticket serial.</p>
+
+    {% elif done %}
+    <div class="fb-done-icon">&#10003;</div>
+    <h1>Thank you!</h1>
+    <p class="fb-terminal-sub">Your feedback has been saved.</p>
+    <div class="fb-done-rating">
+        {% for option in rating_options %}
+            {% if feedback.rating == option.value %}
+            <span class="fb-done-emoji">{{ option.emoji }}</span>
+            <span class="fb-done-label">{{ option.label }} &middot; {{ feedback.rating }} / 5</span>
+            {% endif %}
+        {% endfor %}
+    </div>
+    <p class="fb-terminal-hint">
+        Returning to the scanner in <span id="countdown">8</span> seconds&hellip;
+    </p>
+    <a class="fb-terminal-link" href="{% url 'feedback_screen' %}">Scan the next client</a>
+
+    {% else %}
+    <h1>How was your visit?</h1>
+    <div class="fb-ticket-number">{{ ticket.ticket_number }}</div>
+    <p class="fb-terminal-sub">{{ ticket.service.name }}</p>
+
+    {% if feedback %}
+    <p class="fb-note">You already rated this visit. Tap a face to update it.</p>
+    {% endif %}
+    {% if error %}
+    <div class="fb-error">{{ error }}</div>
+    {% endif %}
+
+    <form method="post" class="fb-emoji-form" action="{% url 'feedback_scan' %}">
+        {% csrf_token %}
+        <input type="hidden" name="code" value="{{ code }}">
+        <div class="fb-emoji-scale">
+            {% for option in rating_options %}
+            <button type="submit" name="rating" value="{{ option.value }}"
+                    class="fb-emoji{% if feedback.rating == option.value %} is-selected{% endif %}"
+                    aria-label="{{ option.label }}">
+                <span class="fb-emoji-face">{{ option.emoji }}</span>
+                <span class="fb-emoji-label">{{ option.label }}</span>
+            </button>
+            {% endfor %}
+        </div>
+    </form>
+    <p class="fb-terminal-hint">Tap the face that matches your experience.</p>
+    {% endif %}
+
+    <form class="fb-next-scan" method="get" action="{% url 'feedback_scan' %}" id="nextScanForm">
+        <label for="nextScanInput">Next client &mdash; scan the ticket QR</label>
+        <input id="nextScanInput" type="text" name="code" autocomplete="off"
+               spellcheck="false" placeholder="Scan here&hellip;">
+    </form>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+(function () {
+    const nextForm = document.getElementById('nextScanForm');
+    const nextInput = document.getElementById('nextScanInput');
+
+    function submitForm(form) {
+        if (form.requestSubmit) { form.requestSubmit(); } else { form.submit(); }
+    }
+
+    if (nextForm && nextInput) {
+        // Keep the wedge scanner ready for the next client without scrolling
+        // the rating buttons out of view.
+        try {
+            nextInput.focus({ preventScroll: true });
+        } catch (error) {
+            nextInput.focus();
+        }
+        nextInput.addEventListener('input', function () {
+            if (/^\d{10}$/.test(nextInput.value.trim())) {
+                setTimeout(function () {
+                    nextInput.value = nextInput.value.trim();
+                    submitForm(nextForm);
+                }, 200);
+            }
+        });
+    }
+
+    const countdown = document.getElementById('countdown');
+    if (countdown) {
+        let seconds = 8;
+        const timer = setInterval(function () {
+            seconds -= 1;
+            countdown.textContent = String(Math.max(0, seconds));
+            if (seconds <= 0) {
+                clearInterval(timer);
+                window.location.href = "{% url 'feedback_screen' %}";
+            }
+        }, 1000);
+    }
+})();
+</script>
+{% endblock %}

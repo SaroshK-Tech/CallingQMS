@@ -1,1 +1,17 @@
-now for display counter i have ESP32 UE with p10 display board (single color) with hub12 connector and 1/4 scan, create its firmware so that it can display linked counter's ticket number on call (it should update in realtime as soon as ticket been called by that espesific counter) also it should have a configuration button (like a normal on/off button which starts esp in configuration mode where user can connect with esp's as a web server and select network and sets networks  password, also can change font size like how big or small text (ticket number) should apear on display and also change its brightness in percents 
+i need following options in dashboard
+1. Call Next
+2. Recall
+3. Hold
+4. Cancel
+5. No Show
+6. Manual Call
+7. Recall Hold
+8. No Show List
+(display Reference as NewDash.jpeg)
+
+also need to add Staff Dashbaord for checking feedbacks and average time of every user
+
+(user = counter releated logins for stations, 
+staff = is like admin user but not valid for admin dashboard or superadmin, SuperAdmin = all backend database access)
+
+also include for c# application (kiosk version) include QR code at Receipt of ticket include Date as (DDMMYY) and Ticket Number format as (1312263001) where 131226 is date and 3001is ticket number

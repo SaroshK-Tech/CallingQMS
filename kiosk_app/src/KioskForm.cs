@@ -398,6 +398,8 @@ namespace EqmsKiosk
             data.ServiceName = ticket.ServiceName;
             data.When = ParseTicketTime(ticket.CreatedAt);
             data.FeedbackUrl = ticket.FeedbackUrl;
+            data.QrPayload = ticket.QrPayload;
+            data.QrPng = ticket.QrPng;
             KioskConfig config = _config;
 
             System.Threading.ThreadPool.QueueUserWorkItem(delegate

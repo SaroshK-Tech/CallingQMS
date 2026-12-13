@@ -23,6 +23,8 @@ namespace EqmsKiosk
         public string ServiceName;
         public string CreatedAt;
         public string FeedbackUrl;
+        public string QrPayload;
+        public byte[] QrPng;
     }
 
     internal sealed class KioskApiException : Exception
@@ -41,10 +43,15 @@ namespace EqmsKiosk
         public string BaseUrl { get; private set; }
 
         public KioskApi(string baseUrl)
+            : this(baseUrl, TimeSpan.FromSeconds(10))
+        {
+        }
+
+        public KioskApi(string baseUrl, TimeSpan timeout)
         {
             BaseUrl = KioskConfig.NormalizeServerUrl(baseUrl);
             _client = new HttpClient();
-            _client.Timeout = TimeSpan.FromSeconds(10);
+            _client.Timeout = timeout;
             _client.DefaultRequestHeaders.Add("User-Agent", "EQMS-Kiosk-App/1.0");
         }
 
@@ -90,6 +97,27 @@ namespace EqmsKiosk
             return services;
         }
 
+        /// <summary>
+        /// URL of a receipt QR. Built from the configured server URL instead of
+        /// the reply's <c>qr_url</c>, so a proxy or <c>ALLOWED_HOSTS</c> rewrite
+        /// (which can make the server report <c>localhost</c>) cannot send the
+        /// kiosk to an unreachable host.
+        /// </summary>
+        public string TicketQrUrl(string ticketNumber)
+        {
+            return BaseUrl + "/api/ticket/" + Uri.EscapeDataString(ticketNumber) + "/qr.png";
+        }
+
+        /// <summary>
+        /// QR PNG for an arbitrary 10-digit payload. Used only by test prints and
+        /// <c>--diagnose</c> so the sample receipt shows the same QR block as a
+        /// real ticket; returns null when the server is unreachable.
+        /// </summary>
+        public byte[] GetQrPng(string payload)
+        {
+            return DownloadImage(BaseUrl + "/api/qr/" + Uri.EscapeDataString(payload) + ".png");
+        }
+
         public async Task<TicketDto> CreateTicketAsync(int serviceId)
         {
             string payload = "{\"service_id\":" + serviceId.ToString(CultureInfo.InvariantCulture) + "}";
@@ -117,12 +145,79 @@ namespace EqmsKiosk
                 ticket.ServiceName = ToText(root, "service");
                 ticket.CreatedAt = ToText(root, "created_at");
                 ticket.FeedbackUrl = ToText(root, "feedback_url");
+                ticket.QrPayload = ToText(root, "qr_payload");
                 if (string.IsNullOrEmpty(ticket.TicketNumber))
                 {
                     throw new KioskApiException("The server did not return a ticket number.");
                 }
+                // The receipt QR is rendered server-side (the EXE has no QR
+                // library).  A failed download must never block dispensing.
+                ticket.QrPng = await DownloadImageAsync(TicketQrUrl(ticket.TicketNumber)).ConfigureAwait(false);
+                if (ticket.QrPng == null)
+                {
+                    // Fall back to the reply's URL in case the server is mounted
+                    // somewhere the configured base URL does not cover.
+                    string serverQrUrl = ToText(root, "qr_url");
+                    if (!string.IsNullOrEmpty(serverQrUrl) &&
+                        !string.Equals(serverQrUrl, TicketQrUrl(ticket.TicketNumber), StringComparison.OrdinalIgnoreCase))
+                    {
+                        ticket.QrPng = await DownloadImageAsync(serverQrUrl).ConfigureAwait(false);
+                    }
+                }
                 return ticket;
             }
+        }
+
+        private byte[] DownloadImage(string url)
+        {
+            try
+            {
+                return DownloadImageAsync(url).GetAwaiter().GetResult();
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Downloads an image and rejects anything that is not a real PNG/JPEG.
+        /// Error pages (404 HTML from an old server) are 200-or-not and would
+        /// otherwise be handed to GDI+ as a "QR image".
+        /// </summary>
+        private async Task<byte[]> DownloadImageAsync(string url)
+        {
+            try
+            {
+                using (HttpResponseMessage response = await _client.GetAsync(url).ConfigureAwait(false))
+                {
+                    if (!response.IsSuccessStatusCode)
+                    {
+                        return null;
+                    }
+                    byte[] data = await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+                    return LooksLikeImage(data) ? data : null;
+                }
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static bool LooksLikeImage(byte[] data)
+        {
+            if (data == null || data.Length < 8)
+            {
+                return false;
+            }
+            // PNG
+            if (data[0] == 0x89 && data[1] == 0x50 && data[2] == 0x4E && data[3] == 0x47)
+            {
+                return true;
+            }
+            // JPEG
+            return data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF;
         }
 
         private static string ToText(Dictionary<string, object> row, string key)

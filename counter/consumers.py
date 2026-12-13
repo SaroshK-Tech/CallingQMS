@@ -136,5 +136,5 @@ class SingleCounterConsumer(AsyncWebsocketConsumer):
 
     async def ticket_update(self, event):
         data = event['data']
-        if self._is_mine(data):
+        if self._is_mine(data) or data.get('type') == 'ticket_cancelled':
             await self.send(text_data=json.dumps(data))

@@ -2,6 +2,7 @@ import json
 
 from django.test import TestCase
 from django.urls import reverse
+from django.utils import timezone
 
 from core.models import Service, Ticket
 
@@ -104,5 +105,62 @@ class GenerateTicketApiTests(TestCase):
             data=json.dumps({'service_id': 999}),
             content_type='application/json',
         )
+
+        self.assertEqual(response.status_code, 404)
+
+
+class TicketQrTests(TestCase):
+    def setUp(self):
+        self.service = Service.objects.create(name='General', prefix='A')
+
+    def generate(self):
+        return self.client.post(
+            reverse('generate_ticket'),
+            data=json.dumps({'service_id': self.service.id}),
+            content_type='application/json',
+        ).json()
+
+    def test_generate_ticket_returns_the_qr_payload_and_url(self):
+        data = self.generate()
+
+        today = timezone.localdate().strftime('%d%m%y')
+        self.assertEqual(data['qr_payload'], today + '0001')
+        self.assertTrue(data['qr_url'].endswith('/qr.png'))
+
+    def test_qr_payload_uses_a_daily_serial(self):
+        first = self.generate()
+        second = self.generate()
+
+        today = timezone.localdate().strftime('%d%m%y')
+        self.assertEqual(first['qr_payload'], today + '0001')
+        self.assertEqual(second['qr_payload'], today + '0002')
+
+    def test_qr_endpoint_returns_a_png(self):
+        data = self.generate()
+
+        response = self.client.get(
+            reverse('ticket_qr', args=[data['ticket_number']])
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response['Content-Type'], 'image/png')
+        self.assertTrue(response.content.startswith(b'\x89PNG\r\n\x1a\n'))
+
+    def test_qr_payload_is_ten_characters(self):
+        data = self.generate()
+
+        self.assertEqual(len(data['qr_payload']), 10)
+
+    def test_sample_qr_endpoint_renders_a_payload(self):
+        payload = timezone.localdate().strftime('%d%m%y') + '0001'
+
+        response = self.client.get(reverse('sample_qr', args=[payload]))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response['Content-Type'], 'image/png')
+        self.assertTrue(response.content.startswith(b'\x89PNG\r\n\x1a\n'))
+
+    def test_sample_qr_endpoint_rejects_arbitrary_text(self):
+        response = self.client.get(reverse('sample_qr', args=['hello']))
 
         self.assertEqual(response.status_code, 404)

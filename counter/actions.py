@@ -20,11 +20,15 @@ REASON_MESSAGES = {
     'gone': 'That client is no longer at your counter — refresh the page.',
     'empty': 'No clients are waiting.',
     'forbidden': 'Only the Cash counter can terminate a ticket.',
+    'manual': 'Enter the ticket number shown on the client receipt.',
     'unknown': 'Unknown action — refresh the page.',
 }
 
 # Ticket-independent action, so it needs no ``ticket_id`` in the payload.
 NO_TICKET_ACTIONS = ('next_ticket',)
+
+# Actions that identify the ticket by its printed number instead of its id.
+TICKET_NUMBER_ACTIONS = ('manual_call',)
 
 
 def error_payload(action, reason):
@@ -102,16 +106,47 @@ def _no_show(action, counter, ticket):
     return [queueing.call_payload(call, 'ticket_no_show')], [], None
 
 
+def _hold(action, counter, ticket):
+    call = queueing.hold_call(counter, ticket)
+    if call is None:
+        return [], [], error_payload(action, 'gone')
+    return [queueing.call_payload(call, 'ticket_held')], [], None
+
+
+def _recall_hold(action, counter, ticket):
+    call = queueing.recall_held(counter, ticket)
+    if call is None:
+        return [], [], error_payload(action, 'gone')
+    payload = queueing.call_payload(call, 'ticket_recalled')
+    return [payload], [_announcement(payload)], None
+
+
+def _cancel(action, counter, ticket):
+    call = queueing.current_call(counter, ticket)
+    cancelled = queueing.cancel_ticket(counter, ticket)
+    if cancelled is None:
+        return [], [], error_payload(action, 'gone')
+
+    if call is not None:
+        call.refresh_from_db()
+        payload = queueing.call_payload(call, 'ticket_cancelled')
+    else:
+        payload = {
+            'type': 'ticket_cancelled',
+            'ticket_id': cancelled.id,
+            'ticket_number': cancelled.ticket_number,
+            'counter_id': counter.id,
+            'counter_name': counter.display_name or counter.name,
+            'service': cancelled.service.name,
+        }
+    return [payload], [], None
+
+
 def _terminate(action, counter, ticket):
     if not queueing.is_main_counter(counter):
         return [], [], error_payload(action, 'forbidden')
 
-    call = (
-        queueing.open_calls()
-        .filter(counter=counter, ticket=ticket)
-        .order_by('-called_at', '-id')
-        .first()
-    )
+    call = queueing.current_call(counter, ticket)
     terminated = queueing.terminate_ticket(counter, ticket)
     if terminated is None:
         return [], [], error_payload(action, 'gone')
@@ -145,6 +180,10 @@ HANDLERS = {
     'done_ticket': _done,
     'done_next_ticket': _done_next,
     'no_show_ticket': _no_show,
+    'hold_ticket': _hold,
+    'recall_hold_ticket': _recall_hold,
+    'cancel_ticket': _cancel,
+    'manual_call': _call,
     'terminate_ticket': _terminate,
     'next_ticket': _next,
 }
@@ -162,7 +201,20 @@ def perform(action, counter, data):
         return [], [], error_payload(action, 'unknown')
 
     ticket = None
-    if action not in NO_TICKET_ACTIONS:
+    if action in TICKET_NUMBER_ACTIONS:
+        ticket_number = str(data.get('ticket_number') or '').strip()
+        if not ticket_number:
+            return [], [], error_payload(action, 'manual')
+        ticket = (
+            Ticket.objects
+            .select_related('service')
+            .filter(ticket_number__iexact=ticket_number)
+            .order_by('-created_at')
+            .first()
+        )
+        if ticket is None:
+            return [], [], error_payload(action, 'not_found')
+    elif action not in NO_TICKET_ACTIONS:
         ticket_id = data.get('ticket_id')
         if ticket_id in (None, ''):
             return [], [], error_payload(action, 'not_found')

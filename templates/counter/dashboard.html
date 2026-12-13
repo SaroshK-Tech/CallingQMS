@@ -31,12 +31,12 @@
     <div class="dash-confirm" id="dashConfirm" role="alertdialog" hidden>
         <span class="dash-confirm-text" id="dashConfirmText"></span>
         <span class="dash-confirm-actions">
-            <button type="button" class="dash-confirm-yes" id="dashConfirmYes">Call anyway</button>
+            <button type="button" class="dash-confirm-yes" id="dashConfirmYes">Confirm</button>
             <button type="button" class="dash-confirm-no" id="dashConfirmNo">Cancel</button>
         </span>
     </div>
 
-    <main class="dash-board">
+    <main class="dash-board" id="dashBoard">
         <!-- 1. Waiting queue -->
         <section class="dash-card dash-waiting">
             <div class="dash-card-head">
@@ -46,16 +46,34 @@
             <div class="dash-scroll" id="waitingList" aria-live="polite"></div>
         </section>
 
-        <!-- 2. Already called clients -->
+        <!-- 2. Held clients -->
+        <section class="dash-card dash-held">
+            <div class="dash-card-head">
+                <h2>Hold List</h2>
+                <span class="dash-head-time">Recall Hold</span>
+            </div>
+            <div class="dash-scroll" id="heldList" aria-live="polite"></div>
+        </section>
+
+        <!-- 3. Already called clients -->
         <section class="dash-card dash-called">
             <div class="dash-card-head">
                 <h2>Called</h2>
-                <span class="dash-head-time">Time</span>
+                <span class="dash-head-time">Duration</span>
             </div>
             <div class="dash-scroll" id="calledList" aria-live="polite"></div>
         </section>
 
-        <!-- 3. Active client / timer / actions -->
+        <!-- 4. No show list -->
+        <section class="dash-card dash-noshows" id="noShowCard">
+            <div class="dash-card-head">
+                <h2>No Show List</h2>
+                <span class="dash-head-time">Time</span>
+            </div>
+            <div class="dash-scroll" id="noShowList" aria-live="polite"></div>
+        </section>
+
+        <!-- 5. Active client / timer / actions -->
         <section class="dash-card dash-active">
             <div class="dash-active-top">
                 <span class="dash-active-label">Time on station</span>
@@ -68,15 +86,39 @@
                 <div class="dash-active-called" id="activeCalled">&nbsp;</div>
             </div>
 
+            <div class="dash-manual" id="manualBar" hidden>
+                <input type="text" id="manualInput" class="dash-manual-input"
+                       inputmode="text" autocomplete="off" placeholder="Ticket number, e.g. A001">
+                <button type="button" class="dash-manual-go" id="manualGo">Call</button>
+            </div>
+
             <div class="dash-actions">
-                <button type="button" class="dash-action dash-action-no-show" id="btnNoShow" disabled>
-                    No Show
-                </button>
-                <button type="button" class="dash-action dash-action-done" id="btnDoneNext" disabled>
-                    Done &amp; Next
+                <button type="button" class="dash-action dash-action-next" id="btnNext">
+                    Call Next
                 </button>
                 <button type="button" class="dash-action dash-action-recall" id="btnRecall" disabled>
                     Recall
+                </button>
+                <button type="button" class="dash-action dash-action-hold" id="btnHold" disabled>
+                    Hold
+                </button>
+                <button type="button" class="dash-action dash-action-cancel" id="btnCancel" disabled>
+                    Cancel
+                </button>
+                <button type="button" class="dash-action dash-action-no-show" id="btnNoShow" disabled>
+                    No Show
+                </button>
+                <button type="button" class="dash-action dash-action-manual" id="btnManualCall">
+                    Manual Call
+                </button>
+                <button type="button" class="dash-action dash-action-recall-hold" id="btnRecallHold" disabled>
+                    Recall Hold
+                </button>
+                <button type="button" class="dash-action dash-action-noshow-list" id="btnNoShowList">
+                    No Show List
+                </button>
+                <button type="button" class="dash-action dash-action-done" id="btnDoneNext" disabled>
+                    Done &amp; Next
                 </button>
             </div>
         </section>
@@ -99,14 +141,26 @@
     const CSRF_TOKEN = '{{ csrf_token }}';
 
     const waitingList = document.getElementById('waitingList');
+    const heldList = document.getElementById('heldList');
     const calledList = document.getElementById('calledList');
+    const noShowList = document.getElementById('noShowList');
+    const noShowCard = document.getElementById('noShowCard');
     const activeTicket = document.getElementById('activeTicket');
     const activeService = document.getElementById('activeService');
     const activeCalled = document.getElementById('activeCalled');
     const activeTimer = document.getElementById('activeTimer');
+    const btnNext = document.getElementById('btnNext');
     const btnNoShow = document.getElementById('btnNoShow');
     const btnDoneNext = document.getElementById('btnDoneNext');
     const btnRecall = document.getElementById('btnRecall');
+    const btnHold = document.getElementById('btnHold');
+    const btnCancel = document.getElementById('btnCancel');
+    const btnManualCall = document.getElementById('btnManualCall');
+    const btnRecallHold = document.getElementById('btnRecallHold');
+    const btnNoShowList = document.getElementById('btnNoShowList');
+    const manualBar = document.getElementById('manualBar');
+    const manualInput = document.getElementById('manualInput');
+    const manualGo = document.getElementById('manualGo');
     const dashAlert = document.getElementById('dashAlert');
     const dashConfirm = document.getElementById('dashConfirm');
     const dashConfirmText = document.getElementById('dashConfirmText');
@@ -184,7 +238,9 @@
 
     function render() {
         renderWaiting();
+        renderHeld();
         renderCalled();
+        renderNoShows();
         renderActive();
         updateTimer();
     }
@@ -215,6 +271,33 @@
         });
     }
 
+    function renderHeld() {
+        const rows = state.held || [];
+        if (!rows.length) {
+            heldList.innerHTML = '<div class="dash-empty">No held clients</div>';
+            return;
+        }
+
+        heldList.innerHTML = rows.map(function (row) {
+            return '' +
+                '<div class="dash-queue-row is-held">' +
+                    '<span class="dash-queue-ticket">' + escapeHtml(row.ticket_number) + '</span>' +
+                    '<span class="dash-queue-service">' + escapeHtml(row.service) + '</span>' +
+                    '<span class="dash-queue-time">Hold ' + formatDuration(row.held_seconds) + '</span>' +
+                    '<button type="button" class="dash-row-action" data-recall-hold="' + row.ticket_id + '">' +
+                        'Recall Hold' +
+                    '</button>' +
+                '</div>';
+        }).join('');
+
+        heldList.querySelectorAll('[data-recall-hold]').forEach(function (button) {
+            button.addEventListener('click', function () {
+                send('recall_hold_ticket', { ticket_id: Number(button.dataset.recallHold) });
+                scheduleRefresh();
+            });
+        });
+    }
+
     function renderCalled() {
         if (!state.called || !state.called.length) {
             calledList.innerHTML = '<div class="dash-empty">No clients yet</div>';
@@ -230,8 +313,29 @@
         }).join('');
     }
 
+    function renderNoShows() {
+        if (!noShowList) return;
+        const rows = state.no_shows || [];
+        if (!rows.length) {
+            noShowList.innerHTML = '<div class="dash-empty">No no-show clients</div>';
+            return;
+        }
+
+        noShowList.innerHTML = rows.map(function (row) {
+            return '' +
+                '<div class="dash-queue-row is-called" title="No show at ' + escapeHtml(row.no_show_time) + '">' +
+                    '<span class="dash-queue-ticket">' + escapeHtml(row.ticket_number) + '</span>' +
+                    '<span class="dash-queue-service">' + escapeHtml(row.service) + '</span>' +
+                    '<span class="dash-queue-time">' + escapeHtml(row.no_show_time) + '</span>' +
+                '</div>';
+        }).join('');
+    }
+
     function renderActive() {
         const active = state.active;
+        const heldCount = (state.held || []).length;
+        btnRecallHold.disabled = heldCount === 0;
+
         if (!active) {
             activeTicket.textContent = '---';
             activeService.innerHTML = '&nbsp;';
@@ -239,6 +343,8 @@
             btnNoShow.disabled = true;
             btnDoneNext.disabled = true;
             btnRecall.disabled = true;
+            btnHold.disabled = true;
+            btnCancel.disabled = true;
             return;
         }
 
@@ -248,6 +354,8 @@
         btnNoShow.disabled = false;
         btnDoneNext.disabled = false;
         btnRecall.disabled = false;
+        btnHold.disabled = false;
+        btnCancel.disabled = false;
     }
 
     function updateTimer() {
@@ -261,7 +369,10 @@
             return;
         }
         const now = Date.now() + skewMs;
-        activeTimer.textContent = formatDuration(Math.max(0, (now - started) / 1000));
+        const heldSeconds = state.active.held_seconds || 0;
+        activeTimer.textContent = formatDuration(
+            Math.max(0, (now - started) / 1000 - heldSeconds)
+        );
     }
 
     function refresh() {
@@ -327,7 +438,8 @@
             askToConfirm(
                 'Finish ' + state.active.ticket_number + ' and call ' + ticketNumber + ' now?',
                 'call_ticket',
-                ticketId
+                ticketId,
+                'Call anyway'
             );
             return;
         }
@@ -335,9 +447,10 @@
         scheduleRefresh();
     }
 
-    function askToConfirm(text, action, ticketId) {
+    function askToConfirm(text, action, ticketId, yesLabel) {
         pendingAction = { action: action, ticketId: ticketId };
         dashConfirmText.textContent = text;
+        dashConfirmYes.textContent = yesLabel || 'Confirm';
         dashConfirm.hidden = false;
     }
 
@@ -360,6 +473,16 @@
         return state.active ? state.active.ticket_id : null;
     }
 
+    function hideManual() {
+        manualBar.hidden = true;
+        manualInput.value = '';
+    }
+
+    btnNext.addEventListener('click', function () {
+        send('next_ticket', { counter_id: COUNTER_ID });
+        scheduleRefresh();
+    });
+
     btnNoShow.addEventListener('click', function () {
         const ticketId = activeTicketId();
         if (!ticketId) return;
@@ -367,7 +490,31 @@
             'Mark ' + state.active.ticket_number
                 + ' as No Show and keep it in the waiting list?',
             'no_show_ticket',
-            ticketId
+            ticketId,
+            'Yes, No Show'
+        );
+    });
+
+    btnHold.addEventListener('click', function () {
+        const ticketId = activeTicketId();
+        if (!ticketId) return;
+        askToConfirm(
+            'Put ' + state.active.ticket_number + ' on hold? Use Recall Hold to bring the client back.',
+            'hold_ticket',
+            ticketId,
+            'Yes, Hold'
+        );
+    });
+
+    btnCancel.addEventListener('click', function () {
+        const ticketId = activeTicketId();
+        if (!ticketId) return;
+        askToConfirm(
+            'Cancel ' + state.active.ticket_number
+                + '? The client will leave every queue and display board.',
+            'cancel_ticket',
+            ticketId,
+            'Yes, Cancel'
         );
     });
 
@@ -381,13 +528,52 @@
     btnDoneNext.addEventListener('click', function () {
         const ticketId = activeTicketId();
         if (!ticketId) return;
-        finishAndNext(ticketId);
-    });
-
-    function finishAndNext(ticketId) {
         send('done_next_ticket', { ticket_id: ticketId });
         scheduleRefresh();
+    });
+
+    btnManualCall.addEventListener('click', function () {
+        manualBar.hidden = !manualBar.hidden;
+        if (!manualBar.hidden) {
+            manualInput.focus();
+        }
+    });
+
+    function submitManual() {
+        const number = manualInput.value.trim();
+        if (!number) {
+            manualInput.focus();
+            return;
+        }
+        send('manual_call', { ticket_number: number });
+        hideManual();
+        scheduleRefresh();
     }
+
+    manualGo.addEventListener('click', submitManual);
+    manualInput.addEventListener('keydown', function (event) {
+        if (event.key === 'Enter') {
+            event.preventDefault();
+            submitManual();
+        } else if (event.key === 'Escape') {
+            hideManual();
+        }
+    });
+
+    btnRecallHold.addEventListener('click', function () {
+        const held = state.held || [];
+        if (!held.length) {
+            showAlert('No client is on hold.');
+            return;
+        }
+        send('recall_hold_ticket', { ticket_id: held[0].ticket_id });
+        scheduleRefresh();
+    });
+
+    btnNoShowList.addEventListener('click', function () {
+        noShowCard.hidden = !noShowCard.hidden;
+        btnNoShowList.classList.toggle('is-on', !noShowCard.hidden);
+    });
 
     // Keep the timer accurate and recover missed WebSocket events.
     setInterval(updateTimer, 1000);

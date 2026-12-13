@@ -1,6 +1,7 @@
 """
 Generate audio files for the EQMS system.
-Run: python generate_audio.py
+Run: python generate_audio.py            (everything)
+     python generate_audio.py --urdu     (only the Urdu clips)
 """
 import math
 import os
@@ -18,8 +19,13 @@ os.makedirs(AUDIO_DIR, exist_ok=True)
 SERIES = ['A', 'B', 'C', 'D']
 DIGITS = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9']
 
-# Natural Urdu voice — spoken back in its original accent
+# Natural Urdu voice — spoken back in its original accent.
 URDU_VOICE = 'ur-PK-UzmaNeural'
+# The neural voice speaks briskly by default; slow it ~20% so queue calls sound
+# unhurried.  Each clip also gets a short tail gap so the concatenated
+# announcement does not run word into word.
+URDU_RATE = '-20%'
+URDU_TAIL_PAD = 0.08
 
 
 def counter_slug(label):
@@ -69,17 +75,25 @@ def generate_english():
         tts.save(os.path.join(AUDIO_DIR, f'en_{digit}.mp3'))
         print(f"  en_{digit}.mp3")
 
-def _trim_silence(path):
-    """Strip leading/trailing silence with ffmpeg so clips run back-to-back."""
+def _trim_silence(path, pad=0.0):
+    """Strip leading/trailing silence with ffmpeg so clips run back-to-back.
+
+    ``pad`` appends that many seconds of silence after trimming, which keeps
+    consecutive announcement clips from sounding rushed.
+    """
     import subprocess
     tmp = path + '.trim.mp3'
-    cmd = [
-        'ffmpeg', '-y', '-i', path,
-        '-af',
+    filters = (
         'silenceremove=start_periods=1:start_duration=0.02:start_threshold=-45dB:start_silence=0,'
         'areverse,'
         'silenceremove=start_periods=1:start_duration=0.02:start_threshold=-45dB:start_silence=0,'
-        'areverse',
+        'areverse'
+    )
+    if pad > 0:
+        filters += f',apad=pad_dur={pad:.3f}'
+    cmd = [
+        'ffmpeg', '-y', '-i', path,
+        '-af', filters,
         '-codec:a', 'libmp3lame', '-b:a', '128k',
         tmp,
     ]
@@ -92,14 +106,13 @@ def _trim_silence(path):
     return False
 
 
-def _edge_save(text, voice, path):
+def _edge_save(text, voice, path, rate=URDU_RATE, pad=URDU_TAIL_PAD):
     """Save an MP3 with Microsoft's natural neural voice, trailing silence trimmed."""
     import asyncio
     from edge_tts import Communicate
-    # Normal speech pace (silence already trimmed separately)
-    comm = Communicate(text, voice, pitch='-20Hz')
+    comm = Communicate(text, voice, rate=rate)
     asyncio.run(comm.save(path))
-    _trim_silence(path)
+    _trim_silence(path, pad=pad)
 
 
 def generate_urdu():
@@ -128,7 +141,7 @@ def generate_urdu():
         print(f"  ur_{digit}.mp3")
 
 
-def generate_number_words():
+def generate_number_words(langs=('en', 'ur')):
     """Generate the word clips used to speak ticket numbers as whole numbers.
 
     Every token in ``EN_WORDS`` / ``UR_WORDS`` becomes ``{lang}_n_{token}.mp3``
@@ -139,6 +152,8 @@ def generate_number_words():
         ('en', EN_WORDS, None),
         ('ur', UR_WORDS, URDU_VOICE),
     ):
+        if lang not in langs:
+            continue
         for token, word in words.items():
             path = os.path.join(AUDIO_DIR, f'{lang}_n_{token}.mp3')
             if voice:
@@ -150,11 +165,18 @@ def generate_number_words():
             print(f"  {lang}_n_{token}.mp3")
 
 
-def _render_counter_audio(counter):
+def generate_urdu_only():
+    """Regenerate only the Urdu clips without touching the English ones."""
+    generate_urdu()
+    generate_number_words(langs=('ur',))
+    generate_counter_names(langs=('ur',))
+
+
+def _render_counter_audio(counter, langs=('en', 'ur')):
     """Generate the EN + UR name announcement files for one Counter."""
     label = counter.display_name or counter.name
     slug = counter_slug(label)
-    for lang in ('en', 'ur'):
+    for lang in langs:
         filename = f'{lang}_counter_{slug}.mp3'
         path = os.path.join(AUDIO_DIR, filename)
         if lang == 'ur':
@@ -165,13 +187,13 @@ def _render_counter_audio(counter):
         print(f"  {filename}")
 
 
-def generate_counter_names():
-    """Generate counter name files for all counters currently in the DB."""
+def generate_counter_names(langs=('en', 'ur')):
+    """Generate the counter name files for every Counter in the DB."""
     _setup_django()
     from core.models import Counter
     print("Generating counter name audio files...")
     for counter in Counter.objects.all():
-        _render_counter_audio(counter)
+        _render_counter_audio(counter, langs)
 
 
 def regenerate_counter_audio(counter_id):
@@ -265,9 +287,16 @@ def generate_chime():
 
 
 if __name__ == '__main__':
-    generate_chime()
-    generate_english()
-    generate_urdu()
-    generate_number_words()
-    generate_counter_names()
-    print(f"\nAll audio files generated in {AUDIO_DIR}")
+    import sys
+
+    if '--urdu' in sys.argv[1:]:
+        # Fast path: only the Urdu clips changed (voice/rate/pitch edits).
+        generate_urdu_only()
+        print(f"\nUrdu audio files generated in {AUDIO_DIR}")
+    else:
+        generate_chime()
+        generate_english()
+        generate_urdu()
+        generate_number_words()
+        generate_counter_names()
+        print(f"\nAll audio files generated in {AUDIO_DIR}")

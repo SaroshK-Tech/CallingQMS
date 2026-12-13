@@ -1,6 +1,10 @@
 import json
+import re
+from io import BytesIO
+
+import qrcode
+from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import render
-from django.http import JsonResponse
 from django.urls import reverse
 from django.views.decorators.csrf import csrf_exempt
 from django.utils import timezone
@@ -91,4 +95,41 @@ def generate_ticket(request):
         'feedback_url': request.build_absolute_uri(
             reverse('public_feedback', args=[ticket.ticket_number])
         ),
+        'qr_payload': ticket.qr_payload,
+        'qr_url': request.build_absolute_uri(
+            reverse('ticket_qr', args=[ticket.ticket_number])
+        ),
     })
+
+
+def ticket_qr(request, ticket_number):
+    """PNG QR code for the receipt: ``DDMMYY`` + the day's 4-digit serial.
+
+    The kiosk EXE has no QR library (``build.bat`` uses bare ``csc.exe``), so the
+    image is generated here and downloaded by the kiosk after dispensing.
+    """
+    ticket = Ticket.by_ticket_number(ticket_number)
+    if ticket is None:
+        raise Http404('No ticket with that number.')
+    return _qr_png_response(ticket.qr_payload)
+
+
+def sample_qr(request, payload):
+    """PNG QR for a 10-digit payload, used by the kiosk's test print/diagnose.
+
+    Only the receipt-code format (``DDMMYY`` + serial) is accepted, so this
+    cannot be abused to render arbitrary text.  It exists so the test receipt
+    and ``receipt_preview.png`` show the same QR block as a real ticket.
+    """
+    if not re.fullmatch(r'\d{10}', payload):
+        raise Http404('Not a receipt QR payload.')
+    return _qr_png_response(payload)
+
+
+def _qr_png_response(payload):
+    image = qrcode.make(payload, box_size=8, border=2)
+    buffer = BytesIO()
+    image.save(buffer, format='PNG')
+    response = HttpResponse(buffer.getvalue(), content_type='image/png')
+    response['Cache-Control'] = 'no-store'
+    return response

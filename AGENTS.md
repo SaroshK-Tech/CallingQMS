@@ -2,277 +2,218 @@
 
 ## Project
 
-EQMS-AlgoriSync: Real-time multi-counter queue management system (Django + Channels). Ticket generation at kiosk, live display boards, counter stations, and user dashboards.
+EQMS-AlgoriSync: real-time multi-counter queue management (Django + Channels).
+Kiosk dispenses tickets, counters call/serve them, display boards and a physical
+ESP32/P10 panel mirror the calls. UI is vanilla HTML/CSS/JS (no bundler, no npm).
 
-## Tech Stack
+## Read these first
 
-- **Backend**: Django 6.1 + Django Channels (WebSocket support)
-- **Frontend**: Vanilla HTML/CSS/JS with WebSocket communication
-- **Database**: SQLite (development), easily swappable
-- **ASGI Server**: Daphne
-- **Static files**: WhiteNoise (serves `/static/` under Daphne; requires `collectstatic`)
-- **Audio**: pre-generated files — English via gTTS, Urdu via edge-tts neural voice (`ur-PK-UzmaNeural`), trimmed with ffmpeg
+| File | Why it matters |
+|------|----------------|
+| `core/queueing.py` | Single source of truth for every queue rule, "today", routing, durations and JSON state |
+| `counter/actions.py` | The `HANDLERS` map for all dashboard actions; shared by WebSocket and HTTP |
+| `counter/consumers.py`, `eqms/asgi.py` | Real-time wiring (`counter/routing.py` + `display/routing.py`) |
+| `counter/views.py`, `kiosk/views.py` | HTTP entrypoints and the JSON APIs used by the kiosk EXE/ESP32 |
+| `templates/counter/dashboard.html`, `static/js/main.js` | Counter UI + WebSocket/HTTP fallback and audio |
+| `kiosk_app/src/ReceiptPrinter.cs` | Both receipt engines (GDI and ESC/POS raster) |
+| `kiosk_app/README.md`, `esp32_display/README.md` | Deployment/flashing details; keep them in sync with code |
 
-## Project Structure
-
-```
-eqms/           # Django project settings
-core/           # Shared models, admin config
-accounts/       # Login/logout, user management
-kiosk/          # Ticket generation kiosk screen
-kiosk_app/      # Standalone Windows kiosk dispenser EXE (C#, silent printing, shell mode)
-counter/        # Counter dashboard, WebSocket consumers
-display/        # Full display board (1:3 calls:ads ratio)
-esp32_display/  # ESP32 + P10 (HUB12) counter display firmware
-static/         # CSS, JS, images, audio files
-templates/      # All HTML templates
-```
-
-## Key URLs
-
-| Path | Description |
-|------|-------------|
-| `/` | Kiosk screen (public, ticket generation) |
-| `/api/services/` | Active categories + branding (JSON, used by the standalone kiosk EXE) |
-| `/api/generate/` | Dispense a ticket (POST JSON `service_id`, also used by the EXE) |
-| `/accounts/login/` | Counter user login |
-| `/accounts/` | Dashboard redirect |
-| `/counter/dashboard/` | Counter control panel (requires login) |
-| `/counter/api/state/` | Dashboard state (JSON, polled by the page) |
-| `/counter/api/action/` | Dashboard actions over HTTP (fallback when the WebSocket is unavailable) |
-| `/counter/display/<id>/` | Single counter display |
-| `/display/` | Full display board |
-| `/display/api/counter/<id>/` | Current call for one counter + `glitch` pixel mask (JSON, used by the ESP32 panel) |
-| `/feedback/<ticket_number>/` | Public per-ticket feedback page |
-| `/admin/` | Django admin |
-
-## Default Credentials
-
-- **Admin**: `admin` / `admin123`
-- **Counter 1 User**: `user1` / `user123`
-- **Counter 2 User**: `user2` / `user123`
+Django apps: `core` (models, admin, queueing, audio), `accounts` (login),
+`kiosk`, `counter`, `display`. There is **no REST framework, no npm, no CI,
+no lint/typecheck/formatter config**; tests are the only automated check.
 
 ## Commands
 
-```bash
-# Setup once (creates .venv, installs deps, migrates DB)
-start_server.bat                # Windows double-click launcher
+Use the existing venv: `.venv\Scripts\python`. On Windows, `start_server.bat`
+creates it, installs requirements, runs `collectstatic` + `migrate`, then starts
+Daphne on `0.0.0.0:8000`.
 
-# Or manually with the virtual environment
-python -m venv .venv
-.venv\Scripts\pip install -r requirements.txt
+```bat
 .venv\Scripts\python manage.py migrate
-
-# Run development server
-.venv\Scripts\python manage.py runserver
-
-# Run with Daphne (WebSocket support), bound to all interfaces
+.venv\Scripts\python manage.py collectstatic --noinput
 .venv\Scripts\daphne -b 0.0.0.0 -p 8000 eqms.asgi:application
 
-# Generate audio files
+:: Full suite (currently 115 tests, ~40 s)
+.venv\Scripts\python manage.py test
+
+:: One module / one test
+.venv\Scripts\python manage.py test counter.tests_updates
+.venv\Scripts\python manage.py test counter.tests_updates.CallLifecycleTests.test_recall_does_not_reset_the_station_timer
+
+:: Audio (needs gTTS/edge-tts; ffmpeg for Urdu trimming)
 .venv\Scripts\python generate_audio.py
+.venv\Scripts\python generate_audio.py --urdu   :: Urdu clips only (no English rewrite)
 
-# Create superuser
-.venv\Scripts\python manage.py createsuperuser
-
-# Build the standalone Windows kiosk dispenser EXE (kiosk_app\dist\EQMS-Kiosk.exe)
+:: Kiosk EXE -> kiosk_app\dist\EQMS-Kiosk.exe
 kiosk_app\build.bat
 ```
 
-## Deployment on a LAN / different IPs
+Tests live in `core/tests.py`, `counter/tests.py`, `counter/tests_actions.py`,
+`counter/tests_updates.py`, `display/tests.py`, `kiosk/tests.py`. They include
+`TransactionTestCase` WebSocket tests; run `manage.py test` as a single process.
 
-The server binds to `0.0.0.0` so any machine on the network can reach it; pages/open
-WebSockets use relative host detection, so they work from any IP automatically.
+Migrations are committed (`core/migrations/`); run `makemigrations` for every
+model change. `db.sqlite3`, `media/`, `staticfiles/`, `.venv/`, `kiosk_app/dist/`
+and `kiosk_app.ini` are gitignored — never assume their content is reproducible.
 
-1. Run `start_server.bat` on the host machine (creates/uses `.venv`, installs deps, migrates, starts Daphne).
-2. Find the host's LAN IP (e.g. `ipconfig`) and open:
-   - Kiosk: `http://<host-ip>:8000/`
-   - Display: `http://<host-ip>:8000/display/`
-   - Counter login: `http://<host-ip>:8000/accounts/login/`
-3. Optional env vars (set before running `start_server.bat`):
-   - `EQMS_HOST` — bind address (default `0.0.0.0`)
-   - `EQMS_PORT` — port (default `8000`)
-   - `EQMS_DEBUG` — `True`/`False`
-   - `EQMS_ALLOWED_HOSTS` — comma list of hosts/IPs (default `*`)
-   - `EQMS_CSRF_TRUSTED_ORIGINS` — comma list, e.g. `http://192.168.1.10:8000`
-   - `EQMS_SECRET_KEY`, `EQMS_DB_PATH`
-   Full list is documented at the top of `eqms/settings.py`.
-4. For production set `EQMS_DEBUG=False`, a real `EQMS_SECRET_KEY`, firewall port 8000 (or the chosen port) open for the LAN.
+## Environment / deployment
 
-### Ready-made launchers
+`eqms/settings.py` documents the env vars: `EQMS_SECRET_KEY`, `EQMS_DEBUG`,
+`EQMS_ALLOWED_HOSTS` (default `*`), `EQMS_CSRF_TRUSTED_ORIGINS`, `EQMS_DB_PATH`,
+plus `EQMS_HOST`/`EQMS_PORT` consumed by the launchers. `TIME_ZONE` is
+`Asia/Karachi`; timestamps are stored UTC.
 
-- `start_server_on_host.bat` — server launcher on the HOST machine. Detects the machine's
-  LAN IP automatically (`scripts/get_ip.ps1`), shows the URLs for it, binds `0.0.0.0`
-  (override port with `EQMS_PORT`). Use this on the server PC.
-- `kiosk.bat` — kiosk launcher on any CLIENT PC. First run asks for the server's IP and
-  stores it in `kiosk_config.txt`; later runs reuse it silently. To change the server IP,
-  delete `kiosk_config.txt` (or edit it). Opens the kiosk `http://<server-ip>:<port>/` in
-  fullscreen kiosk mode (Chrome, else Edge). Port can be overridden with `EQMS_PORT`
-  (must match the server).
+- `start_server_on_host.bat` — server on the host PC, detects LAN IP, binds `0.0.0.0`.
+- `kiosk.bat` — client kiosk browser; stores the server IP in `kiosk_config.txt`.
+- `static/` is served by WhiteNoise under Daphne, so new/changed static files
+  require `collectstatic` (restarting Daphne alone is not enough).
+- `CHANNEL_LAYERS` is `InMemoryChannelLayer` (Redis/`channels_redis` are not
+  installed). Broadcasts do not cross processes: run **one** Daphne process.
 
-## Audio System
+## Accounts and roles
 
-- Files stored in `static/audio/` as MP3
-- Naming: `{lang}_{type}.mp3` (e.g., `en_ticket.mp3`, `ur_A.mp3`, `en_counter_counter_1.mp3`)
-- Numbers are spoken as whole numbers built from word clips: `{lang}_n_{token}.mp3`
-  (e.g. `en_n_20.mp3` = "twenty", `ur_n_21.mp3` = "اکیس"). Token lists come from
-  `core/number_words.py` (321 → EN `3,100,and,20,1`, UR `3,100,21`).
-- Regenerate with `python generate_audio.py` when adding new counters
-- For production: replace gTTS with professional voice service
+- `CounterUser` links a Django `User` to exactly one `Counter`. `/accounts/`
+  redirects those users to `/counter/dashboard/`.
+- **Staff** is a Django auth group named `Staff` (created in admin, *not* a model).
+  Its members reach `/accounts/staff/` (feedbacks + average serving time per
+  counter login) but have `is_staff=False`, so they get **no** Django admin.
+  Superusers also reach the staff dashboard and keep full `/admin/` access.
+  Do **not** equate Staff with `User.is_staff`.
+- Login accounts are not seeded. Local dev credentials are in the gitignored
+  `credentials.txt` (superuser `sunny`; station logins `cash`, `blood`, `xray`,
+  `physical`) and in the local `db.sqlite3`. The old `admin/admin123` and
+  `user1/user2` accounts do not necessarily exist.
 
-## ESP32 / P10 Counter Display Firmware
+## How the system fits together
 
-`esp32_display/` holds an Arduino/PlatformIO firmware for a physical per-counter
-display: ESP32 + single-color **P10 / HUB12 (1/4 scan)** panel just like the
-browser's single counter display.
+- `Ticket.save()` derives `ticket_number` and `number` from
+  `Service.generate_ticket_number()` only when `ticket_number` is blank. Current
+  format is `{prefix}{NNN}` (`A001`, `B001`); `ticket_number` is
+  `max_length=10`. The prefix is a serial, never a kiosk button label
+  (`Service.button_label`).
+- `/api/generate/` is `@csrf_exempt` and is the only write path used by the kiosk
+  EXE. The public feedback page is `/feedback/<ticket_number>/`, looked up by
+  `ticket_number` alone — numbers must stay unique across services/day.
+- Feedback terminal for a PC with a keyboard-wedge QR scanner:
+  `/feedback/screen/` captures the code, `/feedback/scan/?code=…` resolves it
+  with `Ticket.from_qr_code()` (reverse of `Ticket.qr_payload`, i.e. `DDMMYY` +
+  the day's 4-digit serial) and shows five emoji ratings. Ratings are stored in
+  `Feedback` (`source=PUBLIC`), so they show up on the Staff dashboard; tapping
+  again updates the same row. A typed `ticket_number` also works as a fallback.
+- Dashboard mutations **must** go through `core.queueing` via
+  `counter.actions.perform()`. The WebSocket consumer and
+  `POST /counter/api/action/` share the same `HANDLERS`, so adding an action
+  means updating `queueing`, `actions.HANDLERS`, the dashboard JS/HTML and tests.
+  Rejections return `action_error` with a user-visible `message`; never add a
+  silent no-op.
+- Queue rules to preserve: usual categories are callable everywhere;
+  exceptional ones only where linked through `CounterService`; each counter owns
+  its own queue (a ticket can be served at several counters, one `TicketCall`
+  each); a no-show is per counter and returns to that counter's list first;
+  usual tickets are gated behind the main (`is_main`, fallback name contains
+  "cash") counter until Done & Next; Recall does not reset the timer.
+- Hold/Recall Hold live on `TicketCall` (`held`, `held_at`, `held_seconds`).
+  Held calls are excluded from `open_calls()`, `active_call()`, waiting lists
+  and display snapshots; hold time is subtracted from the station duration.
+  Cancel/No Show also work on a held call, and Cancel is global: any counter
+  handling the ticket may close it, and it leaves every queue/display.
+- `manual_call` identifies the ticket by its printed `ticket_number`
+  (`TICKET_NUMBER_ACTIONS` in `counter/actions.py`), so it needs no `ticket_id`.
+- Same-day filters must use `queueing.is_today()`/`local_date()`, never a Python
+  `created_at.date()` (that would be the UTC date before 05:00 local).
+- WebSocket groups: `dashboard_<counter_id>`, `all_dashboards`, `display_board`,
+  `counter_display_<counter_id>`. Full display shows calls; single-counter
+  display and the ESP32 listen to both their group and `display_board`.
 
-- **Realtime**: WebSocket `ws://<server>:<port>/ws/counter-display/<counter-id>/`
-  (`SingleCounterConsumer`); initial/reconnect state from
-  `GET /display/api/counter/<counter-id>/` (`display.views.api_counter_now_serving`).
-  Snapshot polling: 30 s with WS up, 3 s without.
-- **Display**: ticket number, flash on call/recall, `---` when idle. Font =
-  library `Font5x7b`, stretched vertically 1×–2× (effective max
-  `panel height / 7`, so 2× on a 16 px panel); falls back to the narrow
-  `Font3x5` when a ticket is too wide for the panel.
-- **Glitch mask**: `glitch` in the snapshot JSON lists panel pixels to keep dark
-  (`GlitchPixel` in admin, up to `MAX_GLITCH_PIXELS` = 64); blanked after every
-  frame so dead/stuck LEDs stay off.
-- **Config button** (default GPIO 0, hold ~1.5 s): starts AP
-  `EQMS-Display-XXXX` / `eqms1234`, captive-portal DNS, page at
-  `http://192.168.4.1/` for Wi-Fi + password, server host/port, counter id,
-  font size and brightness %. Same page also reachable at the device's LAN IP.
-- **Stack**: `FansElectronics_DMD32` (v1.1.0), `WebSockets` (Links2004),
-  `ArduinoJson` v7. Pins/defaults live in `esp32_display/eqms_display/config.h`.
-- **Backend tests**: `display/tests.py::CounterDisplayApiTests` covers the JSON
-  snapshot endpoint.
-- Full wiring, flashing, setup, panel sizing and troubleshooting:
-  `esp32_display/README.md`.
+## Kiosk EXE (`kiosk_app/`)
 
-## Standalone Kiosk Dispenser (`kiosk_app/`)
+Native WinForms EXE, compiled by `build.bat` with the .NET Framework `csc.exe`
+(no SDK, NuGet or VS). `dist/` is gitignored; build on the target PC. Antivirus
+can block `dist\EQMS-Kiosk.exe`; `EQMS_EXE_NAME` overrides the output name.
 
-Native WinForms EXE that replaces the browser kiosk page on a Windows kiosk PC:
-full-screen category tiles, silent receipt printing, no prompts, and optional
-startup as the Windows shell.
+- Talks only to `GET /api/services/`, `POST /api/generate/` and
+  `GET /api/ticket/<ticket_number>/qr.png`; settings live in
+  `kiosk_app.ini` next to the EXE (paths resolve from the EXE because shell mode
+  runs in `C:\Windows\System32`).
+- Receipt blocks are toggled by `PrintLogo`, `PrintDateTime`, `PrintCategory`,
+  `PrintFeedback`, `PrintWaitMessage`, `PrintFooter`, `PrintQr`. **Both** engines
+  render the same layout: GDI (`DrawGdiReceipt`, 180° page transform) and ESC/POS
+  (that same layout rasterized to a bitmap, rotated 180°, sent as 64-row
+  `GS v 0` bands). Add any new receipt block in the shared layout so both
+  engines get it.
+- The receipt QR is generated **server-side** (`qrcode==8.2`, `kiosk/views.py`)
+  because `build.bat` has no NuGet; `Ticket.qr_payload` is `DDMMYY` + the day's
+  4-digit serial (e.g. `1312263001`), deliberately different from the displayed
+  `{prefix}{NNN}` number. `/api/generate/` returns `qr_payload` + `qr_url`; the
+  EXE downloads the PNG from `ServerUrl` (not the absolute `qr_url`) and a failed
+  download must never block dispensing. Test print and `--diagnose` render the
+  QR through `GET /api/qr/<payload>.png` (10-digit payloads only) so a sample
+  receipt never looks like a receipt without a QR.
+- `Config.cs` is authoritative for defaults; keep `kiosk_app/README.md` in sync
+  (notably `TicketNumberScale`: default **100**, clamp **20–100**).
+- Silent printing: `Auto` picks ESC/POS for thermal driver names, GDI otherwise;
+  failures fall back to the other engine and never block dispensing.
+- Service mode: tap logo `SecretTapCount` times within `SecretTapWindowMs` + PIN
+  (default `2468`), or `Ctrl+Shift+F12`. Shell mode and autostart write
+  `HKLM`/`HKCU`; use `--restore-shell` to recover.
 
-- **Build**: `kiosk_app\build.bat` → `dist\EQMS-Kiosk.exe`, compiled with the
-  .NET Framework `csc.exe` (no SDK/VS/NuGet). `dist/` and `kiosk_app.ini` are
-  git-ignored; build on the target PC.
-- **Talks to**: `GET /api/services/` (categories + branding, polled every
-  `PollSeconds`) and `POST /api/generate/` (dispense). No other dependency.
-- **Branding**: the screen shows the client logo at the top (`ClientLogo` setting,
-  file picker in settings; empty = bundled AlgoriSync logo) over the title and
-  "Take your ticket", and the AlgoriSync logo + `FooterText` at the bottom. The same
-  client logo heads the receipt.
-- **Receipt**: block layout top→bottom — client logo at 100 % of the 58/80 mm paper
-  width, one small row with `DD-MMM-YYYY` date (left) + time (right), the ticket
-  number (GDI sizes it to span the receipt width, scaled by `TicketNumberScale`),
-  wait message (`WaitMessage`, wrapped on word boundaries so a line never splits
-  mid-word), optional category/feedback blocks, and the AlgoriSync
-  logo only (footer text is kiosk-screen only, never printed). The whole receipt is
-  rotated **180° (upside down)**, so the client logo lands at the bottom of the slip and
-  the AlgoriSync logo at the top: GDI applies a 180° transform around the page centre,
-  while the ESC/POS engine renders the same GDI layout (same fonts and block sizes, via
-  `DrawGdiReceipt`'s `fontScale`) into a monochrome bitmap, rotates that bitmap 180° in
-  software and sends it as banded `GS v 0` blocks — the printer's own upside-down command
-  `ESC { 1` rotates raster images but leaves characters upright on many clones, which
-  produced mixed results. To keep a full-width 80 mm ticket quick, blank gaps between
-  blocks are sent as `ESC J` paper feeds (much faster than blank dot lines) and the
-  image goes out in short bands (`RasterBandRows`, 64 rows) so printing starts before
-  the whole image has arrived. A plain-text stream (`BuildEscPosText`) is used only if the
-  raster cannot be rendered. Each block has a toggle
-  (`PrintLogo`, `PrintDateTime`, `PrintCategory`, `PrintFeedback`,
-  `PrintWaitMessage`, `PrintFooter`) in the settings dialog; both the GDI and ESC/POS
-  engines render the same order.
-- **Printing**: silent, via `StandardPrintController`. `PrintMode=Auto` picks
-  ESC/POS raw for thermal receipt drivers (EPSON TM-, receipt, thermal, bixolon,
-  star, xprinter…) and GDI for anything else; a failed engine falls back to the
-  other, a double failure only shows a banner (ticket is still dispensed).
-- **Service mode**: logo tapped `SecretTapCount` (default 5) times within
-  `SecretTapWindowMs` (3000) + `SecretPin` (default `2468`), or `Ctrl+Shift+F12`
-  (`RegisterHotKey` — deliberately not a `WH_KEYBOARD_LL` hook, which antivirus
-  engines flag). Unlocking minimises the kiosk and starts `explorer.exe` when the
-  app is the shell; closing the panel re-locks.
-- **Autostart**: Run-key checkbox in settings, or
-  `install_as_shell.bat` / `uninstall_shell.bat` (and the same buttons in
-  settings) set `Winlogon\Shell` to the EXE, saving the previous value under
-  `HKLM\SOFTWARE\EQMS\Kiosk`. Needs admin; the EXE self-elevates via UAC.
-- **CLI**: `--config`, `--server URL`, `--paper 58|80` (saves `PaperWidthMm`; alone it
-  confirms and exits, with `--print-test` it prints a test on that roll),
-  `--print-test`, `--diagnose` (writes
-  `kiosk_diagnose.txt` + `receipt_preview.png`, smoke-tests the ESC/POS stream),
-  `--install-shell`, `--restore-shell`.
-- **Config/state files** live next to the EXE (`kiosk_app.ini`,
-  `kiosk_app_error.log`), resolved from the executable path because the working
-  directory is `C:\Windows\System32` in shell mode.
-- Deployment, printer modes, shell recovery and troubleshooting:
-  `kiosk_app/README.md`.
+## ESP32 / P10 panel (`esp32_display/`)
 
-## Models
+Arduino/PlatformIO firmware for one single-color P10/HUB12 (1/4 scan) panel per
+counter. Realtime over `ws/counter-display/<id>/`; snapshot from
+`GET /display/api/counter/<id>/` (30 s healthy, 3 s when the socket is down).
+`glitch` in the snapshot is a list of pixels kept dark (`GlitchPixel` admin).
+Config button (GPIO 0, ~1.5 s) starts AP `EQMS-Display-XXXX` / `eqms1234` with a
+captive portal for Wi-Fi, server, counter, font and brightness.
 
-- **Service**: Ticket category (A=General, B=VIP, …). `is_usual=True` means the
-  category is callable at every active counter; otherwise it is exceptional and only
-  callable at the counters linked through `CounterService`. `display_name` is the text
-  printed on the kiosk buttons (falls back to `name` via `Service.button_label`);
-  `prefix` is only the ticket-number serial and is never shown as a button label
-- **Counter**: Physical counter/station. `display_name` is the text shown on the full display board, single-counter display and dashboard; `display_slot` (admin) pins it to the cash feature card or one of the three station rows when its name no longer matches the legacy hints
-- **CounterService**: Links counters to services with sequence order (admin routing)
-- **Ticket**: Generated ticket with number, status, current counter, `no_show_count`;
-  `created_at` is the dispensing time used on the dashboard
-- **TicketCall**: Audit log of calls/recalls, with `served_at`, `duration_seconds`
-  (time on station), `no_show` and `recall_count`
-- **Feedback**: One per ticket (1–5 stars + comment), from the counter or the public page
-- **CounterUser**: Links User to Counter
-- **Advertisement**: Display board ads (images/videos)
-- **GlitchPixel**: Panel pixels kept dark on the physical P10 display (`x`, `y`,
-  optional counter; blank counter = every panel), edited in admin and sent to the
-  panel as `glitch` in `/display/api/counter/<id>/`; hides dead/stuck LEDs
+```bat
+cd esp32_display
+pio run                 :: build
+pio run -t upload       :: flash
+pio device monitor      :: 115200 baud
+```
 
-## WebSocket Groups
+Pins/defaults in `eqms_display/config.h`; wiring, flashing and troubleshooting in
+`esp32_display/README.md`.
 
-- `dashboard_{counter_id}`: Counter user dashboard updates
-- `all_dashboards`: Every counter control panel (queue changes, no-shows, done)
-- `display_board`: Full display board broadcasts
-- `counter_display_{counter_id}`: Single counter display
+## Implemented change request (`new updates.txt` / `NewDash.jpeg`)
 
-## Key Features
+`new updates.txt` plus `NewDash.jpeg` hold the dashboard/Staff/QR request; the
+features are implemented. Keep both files (the image is the dashboard's visual
+reference) and do not reintroduce the old three-button dashboard.
 
-1. **Kiosk**: Brand screen with one button per active category (admin-defined, the
-   button shows the category name/`display_name`, not the serial prefix), ticket
-   popup + silent receipt with the public feedback URL
-2. **Display Board**: cash-counter card + three fixed station rows, auto-refresh via WebSocket; row labels come from `Counter.display_name` (fallback: `name`, then the legacy role name), counters can be pinned to a slot via `Counter.display_slot` in admin; ads are admin/API only; no-show calls are removed
-3. **Counter Control Panel**: three columns — waiting queue (dispensing time, `No show` badge), called clients (time on station), and the active client with a live timer and `No Show` / `Done & Next` / `Recall`
-4. **Queue rules** (`core/queueing.py`): usual categories everywhere, exceptional ones only where assigned; **every counter owns its queue** — a ticket leaves a counter's waiting list only when *that* counter calls or finishes it, so the same ticket can be served at several counters (one `TicketCall` duration per station); a no-show is per counter (ticket returns to that counter's list with a `No show` badge and sorts first); Done & Next completes the current client at that counter and calls the next; Recall re-announces without resetting the timer
-5. **Feedback**: public `/feedback/<ticket>/` page only (link printed on the kiosk ticket); Done & Next never prompts for a rating
-6. **Audio Announcements**: English + Urdu, parametric generation for dynamic counter names
-7. **Single Counter Display**: Shows current ticket for waiting area
-8. **Same-day only**: Waiting lists, display board, and selection show only today's tickets (no back-dates, regardless of status)
-9. **ESP32 P10 Counter Display**: physical single-color P10/HUB12 panel per counter; shows the called ticket in realtime over `ws/counter-display/<id>/`, with a config button that opens a Wi-Fi setup portal (network/password, server, counter, font size, brightness)
-10. **Standalone Kiosk EXE** (`kiosk_app/`): native Windows dispenser that replaces the browser kiosk — full-screen tiles from `/api/services/`, client logo on the screen + receipt, configurable receipt blocks, ticket printing with no dialog (GDI or ESC/POS), secret tap code + PIN for service mode (touch-friendly: on-screen PIN numpad, and a docked on-screen keyboard in the settings dialog), and autostart as the Windows shell; see `kiosk_app/README.md`
+1. **Counter dashboard** — `templates/counter/dashboard.html` plus
+   `static/css/style.css` expose all options: Call Next, Recall, Hold, Cancel,
+   No Show, Manual Call, Recall Hold, No Show List, Done & Next, with Waiting,
+   Held, Called and No-Show lists. Actions are `next_ticket`, `call_ticket`,
+   `recall_ticket`, `hold_ticket`, `recall_hold_ticket`, `cancel_ticket`,
+   `no_show_ticket`, `manual_call`, `done_ticket`/`done_next_ticket`, plus the
+   retained main-counter-only `terminate_ticket`.
+2. **Staff dashboard** — `/accounts/staff/` (`accounts/views.py`, template
+   `templates/accounts/staff_dashboard.html`) shows feedbacks and average
+   serving time per counter login with a period filter. Access is the `Staff`
+   auth group or a superuser; Staff members must keep `is_staff=False` so they
+   do not get Django admin. There is no Staff model.
+3. **Receipt QR** — `Ticket.qr_payload` encodes `DDMMYY` + the day's 4-digit
+   serial (`1312263001`, 10 chars). The PNG is generated server-side at
+   `GET /api/ticket/<ticket_number>/qr.png` and drawn in the shared receipt
+   layout, so changing the displayed `{prefix}{NNN}` number was not necessary.
+   The browser kiosk receipt (`printReceipt` in `templates/kiosk/kiosk.html`)
+   draws the same `qr_url` from `/api/generate/`; keep it in sync with the EXE
+   receipt layout.
+4. **Feedback terminal** — `/feedback/screen/` waits for the receipt QR scanner
+   and `/feedback/scan/?code=…` shows five emoji ratings (`core/views.py`,
+   `templates/feedback/feedback_screen.html`, `feedback_terminal.html`). A
+   rating is saved to `Feedback` and the screen resets for the next client.
 
-## Setup Notes
+## Audio
 
-1. First run: `python manage.py migrate && python manage.py createsuperuser`
-2. Create services and counters in Django admin
-3. Create user accounts and link to counters via admin
-4. Generate audio files: `python generate_audio.py`
-5. Run with Daphne for WebSocket support
-
-## Development
-
-- Queue rules live in `core/queueing.py`; the dashboard page, `/counter/api/state/`
-  and the WebSocket consumer all go through it (single source of truth)
-- Dashboard actions live in `counter/actions.py`, shared by `DashboardConsumer` and
-  `POST /counter/api/action/` (the page falls back to HTTP when its WebSocket is not
-  open). A rejected action answers with an `action_error` payload whose `message` the
-  dashboard shows as a banner — never silent no-ops
-- "Today" always means `queueing.is_today()` / `local_date()` (local `TIME_ZONE`), never
-  `created_at.date()`: timestamps are stored in UTC, so a plain `.date()` is the UTC
-  date and every ticket dispensed before the UTC offset (00:00–05:00 in Asia/Karachi)
-  would look like yesterday
-- WebSocket consumers in `counter/consumers.py`
-- Real-time updates broadcast to all connected clients (`all_dashboards`, `display_board`)
-- Audio playback in `static/js/main.js` via AudioAnnouncer class; call/recall announcements are triggered server-side
-- ESP32/P10 firmware lives in `esp32_display/` (see its `README.md`); its state
-  endpoint is `display/api/counter/<id>/` and it listens on the same
-  `counter-display` WebSocket as the browser's single counter display
-- Tests: `python manage.py test` (queueing, dashboard API, public feedback, kiosk, WebSocket broadcasts, display board, single-counter JSON API)
+Clips live in `static/audio/` as `{lang}_{type}.mp3` and
+`{lang}_n_{token}.mp3`. Numbers are assembled from words; token lists are in
+`core/number_words.py`. `generate_audio.py` regenerates English (gTTS) and Urdu
+(edge-tts `ur-PK-UzmaNeural`); ffmpeg is required for silence trimming. Urdu is
+spoken at `URDU_RATE='-20%'` with a `URDU_TAIL_PAD` gap appended after trimming —
+the neural voice is too brisk at its default rate, so keep the slow-down and the
+pad (both also apply to Urdu counter-name clips). `python generate_audio.py
+--urdu` regenerates only `ur_*.mp3`, `ur_n_*.mp3` and `ur_counter_*.mp3`. Call and
+recall announcements are played server-side by `core/audio_player.py`.

@@ -121,9 +121,30 @@ def open_calls():
     """Calls that are still active at their counter.
 
     A ticket may be active at several counters at once, so the ticket status is
-    deliberately not used here: only the call itself decides.
+    deliberately not used here: only the call itself decides.  Held clients are
+    not active: they are parked at the counter until Recall Hold.
     """
-    return TicketCall.objects.filter(served=False, no_show=False, cancelled=False)
+    return TicketCall.objects.filter(
+        served=False, no_show=False, cancelled=False, held=False
+    )
+
+
+def held_calls(counter=None):
+    """Calls parked at a counter with Hold (today's tickets only)."""
+    calls = TicketCall.objects.filter(
+        held=True,
+        served=False,
+        no_show=False,
+        cancelled=False,
+        ticket__created_at__date=timezone.localdate(),
+    )
+    if counter is not None:
+        calls = calls.filter(counter=counter)
+    return (
+        calls
+        .select_related('ticket', 'ticket__service', 'counter')
+        .order_by('-held_at', '-called_at', '-id')
+    )
 
 
 def active_call(counter):
@@ -156,6 +177,11 @@ def waiting_queryset(counter):
         .filter(counter=counter, served=False, no_show=False, cancelled=False)
         .values('ticket_id')
     )
+    held_here = (
+        TicketCall.objects
+        .filter(counter=counter, held=True, served=False, no_show=False, cancelled=False)
+        .values('ticket_id')
+    )
     no_show_here = Exists(
         TicketCall.objects.filter(
             counter=counter,
@@ -183,6 +209,7 @@ def waiting_queryset(counter):
         .exclude(status=Ticket.Status.CANCELLED)
         .exclude(id__in=served_here)
         .exclude(id__in=open_here)
+        .exclude(id__in=held_here)
     )
 
     # Only the main counter holds usual tickets before confirmation.
@@ -214,15 +241,82 @@ def called_queryset(counter, limit=100):
     )
 
 
+def no_show_calls(counter, limit=50):
+    """Today's no-show calls at ``counter``, newest first (No Show List)."""
+    return (
+        TicketCall.objects
+        .filter(
+            counter=counter,
+            no_show=True,
+            ticket__created_at__date=timezone.localdate(),
+            served_at__date=timezone.localdate(),
+        )
+        .select_related('ticket', 'ticket__service', 'counter')
+        .order_by('-served_at', '-id')[:limit]
+    )
+
+
+def current_call(counter, ticket):
+    """This counter's open or held call for ``ticket``, if any."""
+    return (
+        TicketCall.objects
+        .filter(
+            counter=counter,
+            ticket=ticket,
+            served=False,
+            no_show=False,
+            cancelled=False,
+        )
+        .order_by('-called_at', '-id')
+        .first()
+    )
+
+
 # ---------------------------------------------------------------------------
 # Transitions
 # ---------------------------------------------------------------------------
+def _held_seconds(call, now):
+    """Total hold time for ``call``, including a hold that is still running."""
+    total = call.held_seconds or 0
+    if call.held and call.held_at:
+        total += max(0, int((now - call.held_at).total_seconds()))
+    return total
+
+
+def _end_hold(call, now):
+    """Fold a running hold into ``held_seconds`` so it leaves the duration."""
+    if call.held:
+        call.held_seconds = _held_seconds(call, now)
+        call.held = False
+        call.held_at = None
+
+
+def _duration(call, now):
+    """Seconds at the station, excluding any time spent on hold."""
+    elapsed = max(0, int((now - call.called_at).total_seconds()))
+    return max(0, elapsed - _held_seconds(call, now))
+
+
 def _close_call(call, now):
+    _end_hold(call, now)
     call.served = True
     call.served_at = now
-    call.duration_seconds = max(0, int((now - call.called_at).total_seconds()))
-    call.save(update_fields=['served', 'served_at', 'duration_seconds'])
+    call.duration_seconds = _duration(call, now)
+    call.save(update_fields=[
+        'served', 'served_at', 'duration_seconds', 'held', 'held_at', 'held_seconds',
+    ])
     return call
+
+
+def _close_previous(counter, ticket, now):
+    """Finish whoever else is at ``counter`` before calling ``ticket``."""
+    current = active_call(counter)
+    if current is None or current.ticket_id == ticket.id:
+        return
+    _close_call(current, now)
+    current.ticket.status = Ticket.Status.COMPLETED
+    current.ticket.completed_at = now
+    current.ticket.save(update_fields=['status', 'completed_at'])
 
 
 def start_call(counter, ticket, now=None):
@@ -231,7 +325,9 @@ def start_call(counter, ticket, now=None):
     Only this counter's own state is touched: another counter serving the same
     ticket keeps its own call and screen.  Calling a different ticket while
     somebody is still at this counter finishes the previous client, so the
-    station durations stay accurate without extra operator clicks.
+    station durations stay accurate without extra operator clicks.  Calling a
+    ticket that is on hold at this counter resumes it instead of starting a new
+    call, so the hold time stays excluded from the station duration.
 
     Returns ``(call, reason)``.  ``reason`` is ``called``, ``already`` or one
     of ``not_allowed`` / ``closed`` / ``not_today`` / ``not_confirmed``.
@@ -255,14 +351,22 @@ def start_call(counter, ticket, now=None):
     if existing is not None:
         return existing, 'already'
 
+    held = (
+        TicketCall.objects
+        .filter(
+            counter=counter, ticket=ticket, held=True,
+            served=False, no_show=False, cancelled=False,
+        )
+        .order_by('-held_at', '-id')
+        .first()
+    )
+    if held is not None:
+        _close_previous(counter, ticket, now)
+        return recall_held(counter, ticket, now=now), 'already'
+
     # Close whoever is currently at this counter; calling a different client
     # completes the previous one.
-    current = active_call(counter)
-    if current is not None:
-        _close_call(current, now)
-        current.ticket.status = Ticket.Status.COMPLETED
-        current.ticket.completed_at = now
-        current.ticket.save(update_fields=['status', 'completed_at'])
+    _close_previous(counter, ticket, now)
 
     ticket.current_counter = counter
     ticket.called_at = now
@@ -274,14 +378,13 @@ def start_call(counter, ticket, now=None):
 
 
 def finish_call(counter, ticket, now=None):
-    """Mark this counter's call as completed and record the station duration."""
+    """Mark this counter's call as completed and record the station duration.
+
+    Works on a held call too (finishing while parked), and the hold time is
+    excluded from the recorded duration.
+    """
     now = now or timezone.now()
-    call = (
-        open_calls()
-        .filter(counter=counter, ticket=ticket)
-        .order_by('-called_at', '-id')
-        .first()
-    )
+    call = current_call(counter, ticket)
     if call is None:
         return None
 
@@ -297,7 +400,39 @@ def mark_no_show(counter, ticket, now=None):
     """Return a called client to this counter's queue with a ``No show`` badge.
 
     The call at ``counter`` is closed as a no-show; the ticket stays available
-    here (and anywhere else it was waiting) so it can be called again.
+    here (and anywhere else it was waiting) so it can be called again.  A held
+    client can be marked no-show too, and the hold time is excluded.
+    """
+    now = now or timezone.now()
+    call = current_call(counter, ticket)
+    if call is None:
+        return None
+
+    _end_hold(call, now)
+    call.no_show = True
+    call.served = False
+    call.served_at = now
+    call.duration_seconds = _duration(call, now)
+    call.save(update_fields=[
+        'no_show', 'served', 'served_at', 'duration_seconds',
+        'held', 'held_at', 'held_seconds',
+    ])
+
+    still_active = open_calls().filter(ticket=ticket).exclude(id=call.id).exists()
+    ticket.status = Ticket.Status.NO_SHOW
+    ticket.no_show_count += 1
+    if not still_active:
+        ticket.current_counter = None
+    ticket.save(update_fields=['status', 'no_show_count', 'current_counter'])
+    return call
+
+
+def hold_call(counter, ticket, now=None):
+    """Park the active client at this counter (Hold).
+
+    The call stays with the counter but is no longer active, so the dashboard
+    shows it under Hold and Recall Hold brings it back with the same timer.
+    Returns ``None`` when the ticket is not currently at this counter.
     """
     now = now or timezone.now()
     call = (
@@ -309,19 +444,93 @@ def mark_no_show(counter, ticket, now=None):
     if call is None:
         return None
 
-    call.no_show = True
-    call.served = False
-    call.served_at = now
-    call.duration_seconds = max(0, int((now - call.called_at).total_seconds()))
-    call.save(update_fields=['no_show', 'served', 'served_at', 'duration_seconds'])
+    call.held = True
+    call.held_at = now
+    call.save(update_fields=['held', 'held_at'])
 
     still_active = open_calls().filter(ticket=ticket).exclude(id=call.id).exists()
-    ticket.status = Ticket.Status.NO_SHOW
-    ticket.no_show_count += 1
+    ticket.status = Ticket.Status.ON_HOLD
     if not still_active:
-        ticket.current_counter = None
-    ticket.save(update_fields=['status', 'no_show_count', 'current_counter'])
+        ticket.current_counter = counter
+    ticket.save(update_fields=['status', 'current_counter'])
     return call
+
+
+def recall_held(counter, ticket, now=None):
+    """Resume a held client and announce again, keeping the station timer.
+
+    The hold duration is added to ``held_seconds`` so the eventual station
+    duration only counts the time actually spent serving.
+    """
+    now = now or timezone.now()
+    call = (
+        TicketCall.objects
+        .filter(
+            counter=counter, ticket=ticket, held=True,
+            served=False, no_show=False, cancelled=False,
+        )
+        .order_by('-held_at', '-id')
+        .first()
+    )
+    if call is None:
+        return None
+
+    call.held_seconds = _held_seconds(call, now)
+    call.held = False
+    call.held_at = None
+    call.recalled = True
+    call.recall_count += 1
+    call.save(update_fields=[
+        'held', 'held_at', 'held_seconds', 'recalled', 'recall_count',
+    ])
+
+    ticket.status = Ticket.Status.CALLED
+    ticket.current_counter = counter
+    ticket.save(update_fields=['status', 'current_counter'])
+    return call
+
+
+def _close_cancelled_calls(ticket, now):
+    """Close every still-open call of ``ticket`` (held calls included)."""
+    calls = TicketCall.objects.filter(
+        ticket=ticket, served=False, no_show=False, cancelled=False,
+    )
+    for call in calls:
+        _end_hold(call, now)
+        call.cancelled = True
+        call.served = True
+        call.served_at = now
+        call.duration_seconds = _duration(call, now)
+        call.save(update_fields=[
+            'cancelled', 'served', 'served_at', 'duration_seconds',
+            'held', 'held_at', 'held_seconds',
+        ])
+
+
+def cancel_ticket(counter, ticket, now=None):
+    """Cancel a client from any counter (dashboard Cancel).
+
+    Only a ticket that this counter is handling (active or held) may be
+    cancelled, and the cancellation is global: the ticket leaves every queue
+    and display board.  The station records are closed so the time spent stays
+    auditable.
+    """
+    now = now or timezone.now()
+    if ticket.status == Ticket.Status.CANCELLED:
+        return None
+    owns = TicketCall.objects.filter(
+        counter=counter, ticket=ticket,
+        served=False, no_show=False, cancelled=False,
+    ).exists()
+    if not owns:
+        return None
+
+    _close_cancelled_calls(ticket, now)
+    ticket.status = Ticket.Status.CANCELLED
+    ticket.completed_at = now
+    ticket.current_counter = None
+    ticket.save(update_fields=['status', 'completed_at', 'current_counter'])
+    return ticket
 
 
 def terminate_ticket(counter, ticket, now=None):
@@ -337,14 +546,7 @@ def terminate_ticket(counter, ticket, now=None):
     if ticket.status == Ticket.Status.CANCELLED:
         return None
 
-    for call in open_calls().filter(ticket=ticket):
-        call.cancelled = True
-        call.served = True
-        call.served_at = now
-        call.duration_seconds = max(0, int((now - call.called_at).total_seconds()))
-        call.save(update_fields=[
-            'cancelled', 'served', 'served_at', 'duration_seconds',
-        ])
+    _close_cancelled_calls(ticket, now)
 
     ticket.status = Ticket.Status.CANCELLED
     ticket.completed_at = now
@@ -412,6 +614,8 @@ def call_payload(call, event_type='ticket_called'):
         'service_id': ticket.service_id,
         'called_at': timezone.localtime(call.called_at).strftime('%H:%M:%S'),
         'called_at_iso': timezone.localtime(call.called_at).isoformat(),
+        'held': call.held,
+        'held_seconds': call.held_seconds or 0,
     }
     if event_type in ('ticket_served', 'ticket_cancelled'):
         payload.update({
@@ -432,6 +636,8 @@ def build_dashboard_state(counter):
     active = active_call(counter)
     waiting = waiting_queryset(counter)
     called = called_queryset(counter)
+    held = held_calls(counter)
+    no_shows = no_show_calls(counter)
 
     return {
         'server_time': timezone.localtime(now).isoformat(),
@@ -441,6 +647,8 @@ def build_dashboard_state(counter):
             'name': counter.display_name or counter.name,
         },
         'active': _active_payload(active),
+        'held': [_held_payload(call) for call in held],
+        'no_shows': [_no_show_payload(call) for call in no_shows],
         'waiting': [
             {
                 'ticket_id': ticket.id,
@@ -472,6 +680,8 @@ def build_dashboard_state(counter):
 def _active_payload(call):
     if call is None:
         return None
+    now = timezone.now()
+    held_seconds = _held_seconds(call, now)
     return {
         'ticket_id': call.ticket_id,
         'ticket_number': call.ticket.ticket_number,
@@ -479,5 +689,41 @@ def _active_payload(call):
         'called_at': timezone.localtime(call.called_at).isoformat(),
         'called_time': timezone.localtime(call.called_at).strftime('%I:%M %p'),
         'recall_count': call.recall_count,
+        'held': call.held,
+        'held_seconds': held_seconds,
+        'elapsed_seconds': max(
+            0,
+            int((now - call.called_at).total_seconds()) - held_seconds,
+        ),
         'feedback': Feedback.objects.filter(ticket=call.ticket).exists(),
+    }
+
+
+def _held_payload(call):
+    now = timezone.now()
+    return {
+        'ticket_id': call.ticket_id,
+        'ticket_number': call.ticket.ticket_number,
+        'service': call.ticket.service.name,
+        'called_at': timezone.localtime(call.called_at).isoformat(),
+        'called_time': timezone.localtime(call.called_at).strftime('%I:%M %p'),
+        'held_at': (
+            timezone.localtime(call.held_at).isoformat() if call.held_at else None
+        ),
+        'held_time': (
+            timezone.localtime(call.held_at).strftime('%I:%M %p') if call.held_at else ''
+        ),
+        'held_seconds': _held_seconds(call, now),
+        'recall_count': call.recall_count,
+    }
+
+
+def _no_show_payload(call):
+    return {
+        'ticket_id': call.ticket_id,
+        'ticket_number': call.ticket.ticket_number,
+        'service': call.ticket.service.name,
+        'no_show_count': call.ticket.no_show_count,
+        'no_show_at': timezone.localtime(call.served_at).isoformat(),
+        'no_show_time': timezone.localtime(call.served_at).strftime('%I:%M %p'),
     }

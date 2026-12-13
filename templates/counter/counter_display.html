@@ -33,6 +33,11 @@
             setTimeout(() => {
                 document.getElementById('currentTicket').style.animation = 'popIn 0.5s ease';
             }, 10);
+        } else if (data.type === 'ticket_served' || data.type === 'ticket_no_show'
+                || data.type === 'ticket_held' || data.type === 'ticket_cancelled') {
+            lastTicket = null;
+            document.getElementById('currentTicket').textContent = '---';
+            document.getElementById('pleaseProceed').style.display = 'none';
         }
     }
 </script>

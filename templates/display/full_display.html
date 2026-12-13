@@ -189,7 +189,8 @@
             if (!target) return;
             callTarget(target, data);
             render(target.type === 'cash' ? data.ticket_id : null);
-        } else if (data.type === 'ticket_served' || data.type === 'ticket_no_show') {
+        } else if (data.type === 'ticket_served' || data.type === 'ticket_no_show'
+                || data.type === 'ticket_held') {
             const target = targetFor(data.counter_id);
             if (!target) return;
             if (target.type === 'cash') {
@@ -197,6 +198,11 @@
             } else {
                 clearRow(target.row);
             }
+            render(null);
+        } else if (data.type === 'ticket_cancelled') {
+            // A cancelled ticket leaves every slot, not just the counter that
+            // cancelled it.
+            dropTicketEverywhere(data.ticket_id);
             render(null);
         }
     }

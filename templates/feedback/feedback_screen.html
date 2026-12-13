@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% load static %}
+
+{% block title %}Feedback Terminal - EQMS{% endblock %}
+
+{% block content %}
+<div class="fb-terminal fb-terminal-screen">
+    <img class="fb-terminal-logo" src="{% static 'images/logo01.png' %}" alt="AlgoriSync">
+
+    <h1>How was your visit?</h1>
+    <p class="fb-terminal-sub">Scan the QR code printed on your ticket receipt</p>
+
+    <div class="fb-scan-box" aria-hidden="true">
+        <span class="fb-scan-corner tl"></span>
+        <span class="fb-scan-corner tr"></span>
+        <span class="fb-scan-corner bl"></span>
+        <span class="fb-scan-corner br"></span>
+        <span class="fb-scan-line"></span>
+        <span class="fb-scan-icon">&#9635;</span>
+    </div>
+
+    <form class="fb-scan-form" method="get" action="{% url 'feedback_scan' %}">
+        <label class="fb-scan-label" for="scanInput">Scanner ready</label>
+        <input id="scanInput" class="fb-scan-input" type="text" name="code"
+               autocomplete="off" autocapitalize="characters" spellcheck="false"
+               inputmode="text" placeholder="Waiting for QR code&hellip;" autofocus>
+        <button type="submit">Continue</button>
+    </form>
+
+    <p class="fb-scan-hint">You can also type the ticket number (for example A001).</p>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+(function () {
+    const form = document.querySelector('.fb-scan-form');
+    const input = document.getElementById('scanInput');
+    if (!form || !input) return;
+
+    function focusInput() {
+        if (document.activeElement !== input) {
+            input.focus();
+        }
+    }
+
+    focusInput();
+    window.addEventListener('load', focusInput);
+    // Keep the scanner target active even if the window loses focus once.
+    document.addEventListener('click', function () { setTimeout(focusInput, 0); });
+
+    let autoSubmit = null;
+    input.addEventListener('input', function () {
+        clearTimeout(autoSubmit);
+        // Scanners normally append Enter, but a full code (DDMMYY + serial)
+        // is submitted automatically so a scanner without Enter still works.
+        if (/^\d{10}$/.test(input.value.trim())) {
+            autoSubmit = setTimeout(function () {
+                if (form.requestSubmit) { form.requestSubmit(); } else { form.submit(); }
+            }, 200);
+        }
+    });
+
+    form.addEventListener('submit', function () {
+        input.value = input.value.trim();
+    });
+})();
+</script>
+{% endblock %}

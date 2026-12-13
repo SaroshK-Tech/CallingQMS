@@ -25,6 +25,7 @@ namespace EqmsKiosk
         public bool PrintFeedback = false;         // "rate your visit" link
         public bool PrintWaitMessage = true;       // "please be patient ..." line
         public bool PrintFooter = true;            // AlgoriSync logo at the bottom of the receipt
+        public bool PrintQr = true;                // receipt QR code (DDMMYY + daily serial)
         public string WaitMessage = "Please be patient and wait for your turn";
         public string FooterText = "Powered by AlgoriSync";  // kiosk screen only (not printed)
         public int TicketNumberScale = 100;        // printed ticket number width, % of the receipt width (100 = full width)
@@ -165,6 +166,9 @@ namespace EqmsKiosk
                 case "printfooter":
                     PrintFooter = ParseBool(value, PrintFooter);
                     break;
+                case "printqr":
+                    PrintQr = ParseBool(value, PrintQr);
+                    break;
                 case "waitmessage":
                     WaitMessage = value;
                     break;
@@ -214,6 +218,7 @@ namespace EqmsKiosk
             builder.AppendLine("PrintFeedback=" + PrintFeedback);
             builder.AppendLine("PrintWaitMessage=" + PrintWaitMessage);
             builder.AppendLine("PrintFooter=" + PrintFooter);
+            builder.AppendLine("PrintQr=" + PrintQr);
             builder.AppendLine("WaitMessage=" + WaitMessage);
             builder.AppendLine("FooterText=" + FooterText);
             builder.AppendLine("TicketNumberScale=" + TicketNumberScale.ToString(CultureInfo.InvariantCulture));

@@ -6,6 +6,7 @@ using System.Drawing.Imaging;
 using System.Drawing.Printing;
 using System.Drawing.Text;
 using System.Globalization;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -17,6 +18,10 @@ namespace EqmsKiosk
         public string ServiceName;
         public DateTime When;
         public string FeedbackUrl;
+        /// <summary>Receipt-only QR code: DDMMYY + the day's 4-digit serial.</summary>
+        public string QrPayload;
+        /// <summary>QR PNG downloaded from the server, or null when unavailable.</summary>
+        public byte[] QrPng;
     }
 
     /// <summary>
@@ -103,6 +108,23 @@ namespace EqmsKiosk
             data.ServiceName = "General";
             data.When = DateTime.Now;
             data.FeedbackUrl = config.ServerUrl + "/feedback/A001/";
+            // The test receipt must show the same QR block as a real ticket, or a
+            // missing download looks like "the QR is not implemented". The payload
+            // still prints when the server is unreachable.
+            data.QrPayload = data.When.ToString("ddMMyy", CultureInfo.InvariantCulture) + "0001";
+            try
+            {
+                // A test print must not hang the settings window when the server
+                // is offline, so this probe uses a short timeout.
+                using (KioskApi api = new KioskApi(config.ServerUrl, TimeSpan.FromSeconds(5)))
+                {
+                    data.QrPng = api.GetQrPng(data.QrPayload);
+                }
+            }
+            catch
+            {
+                data.QrPng = null;
+            }
             Print(config, data);
         }
 
@@ -412,7 +434,12 @@ namespace EqmsKiosk
                     y += DrawText(g, data.TicketNumber, FontOf(numberPoints, FontStyle.Bold), center, y, width, noWrap) + 4f * fontScale;
                 }
 
-                // 4. Please be patient and wait for your turn.
+                // 4. Receipt QR: DDMMYY + the day's 4-digit serial, rendered by
+                //    the server and drawn in this shared layout so both engines
+                //    print it.
+                y += DrawQr(g, config, data, center, y, contentWidth, width, centerFormat, fontScale);
+
+                // 5. Please be patient and wait for your turn.
                 if (config.PrintWaitMessage && !string.IsNullOrEmpty(config.WaitMessage))
                 {
                     using (Font message = FontOf(13f * fontScale, FontStyle.Bold))
@@ -480,6 +507,48 @@ namespace EqmsKiosk
             {
                 return new Font(FontFamily.GenericMonospace, points, style, GraphicsUnit.Point);
             }
+        }
+
+        /// <summary>
+        /// Draws the server-rendered QR and its numeric code, centred.  Returns the
+        /// height used.  A failed download never stops the receipt: the numeric
+        /// code still prints because the feedback terminal accepts it typed in.
+        /// </summary>
+        private static float DrawQr(Graphics g, KioskConfig config, ReceiptData data,
+            float center, float y, float contentWidth, float width,
+            StringFormat centerFormat, float fontScale)
+        {
+            if (!config.PrintQr)
+            {
+                return 0f;
+            }
+
+            float start = y;
+            if (data.QrPng != null && data.QrPng.Length > 0)
+            {
+                try
+                {
+                    using (MemoryStream stream = new MemoryStream(data.QrPng))
+                    using (Image qr = Image.FromStream(stream))
+                    {
+                        float size = Math.Min(contentWidth, width * 0.42f);
+                        g.DrawImage(qr, center - size / 2f, y, size, size);
+                        y += size + 3f * fontScale;
+                    }
+                }
+                catch
+                {
+                    // Corrupt download: keep whatever space the code below uses.
+                    y = start;
+                }
+            }
+
+            if (!string.IsNullOrEmpty(data.QrPayload))
+            {
+                y += DrawText(g, data.QrPayload, FontOf(11f * fontScale, FontStyle.Bold),
+                    center, y, contentWidth, centerFormat) + 4f * fontScale;
+            }
+            return y - start;
         }
 
         private static float DrawText(Graphics g, string text, Font font, float center, float y, float width, StringFormat format)
@@ -876,6 +945,26 @@ namespace EqmsKiosk
             AppendSize(bytes, 1);
             bytes.AddRange(AsciiBytes("\n"));
 
+            // The text engine is the fallback when the layout cannot be
+            // rasterised, so it must still carry the QR (this is the stream that
+            // used to drop it entirely).
+            if (config.PrintQr)
+            {
+                if (data.QrPng != null && data.QrPng.Length > 0)
+                {
+                    byte[] qr = PackEscPosImage(data.QrPng, dotsPerLine);
+                    if (qr != null)
+                    {
+                        bytes.AddRange(qr);
+                        bytes.AddRange(AsciiBytes("\n"));
+                    }
+                }
+                if (!string.IsNullOrEmpty(data.QrPayload))
+                {
+                    bytes.AddRange(AsciiBytes(data.QrPayload + "\n"));
+                }
+            }
+
             // if (config.PrintWaitMessage && !string.IsNullOrEmpty(config.WaitMessage))
             // {
             //     AppendBold(bytes, true);
@@ -1018,42 +1107,7 @@ namespace EqmsKiosk
                             graphics.DrawImage(image, 0, 0, width, height);
                         }
 
-                        int bytesPerRow = (width + 7) / 8;
-                        List<byte> payload = new List<byte>(bytesPerRow * height);
-                        for (int row = 0; row < height; row++)
-                        {
-                            for (int block = 0; block < bytesPerRow; block++)
-                            {
-                                int value = 0;
-                                for (int bit = 0; bit < 8; bit++)
-                                {
-                                    int px = block * 8 + bit;
-                                    if (px >= width)
-                                    {
-                                        continue;
-                                    }
-                                    Color color = bitmap.GetPixel(px, row);
-                                    int luminance = (color.R * 299 + color.G * 587 + color.B * 114) / 1000;
-                                    if (luminance < 160)
-                                    {
-                                        value |= 1 << (7 - bit);
-                                    }
-                                }
-                                payload.Add((byte)value);
-                            }
-                        }
-
-                        byte[] command = new byte[8 + payload.Count];
-                        command[0] = 0x1D; // GS v 0
-                        command[1] = 0x76;
-                        command[2] = 0x30;
-                        command[3] = 0x00;
-                        command[4] = (byte)(bytesPerRow & 0xFF);
-                        command[5] = (byte)((bytesPerRow >> 8) & 0xFF);
-                        command[6] = (byte)(height & 0xFF);
-                        command[7] = (byte)((height >> 8) & 0xFF);
-                        payload.CopyTo(command, 8);
-                        return command;
+                        return PackEscPosBitmap(bitmap);
                     }
                 }
             }
@@ -1061,6 +1115,81 @@ namespace EqmsKiosk
             {
                 return null;
             }
+        }
+
+        /// <summary>
+        /// Wraps a QR PNG in one <c>GS v 0</c> block, centred on the paper. The
+        /// image is never enlarged (upscaling blurs the modules); very wide images
+        /// are shrunk with nearest-neighbour sampling.
+        /// </summary>
+        private static byte[] PackEscPosImage(byte[] imageBytes, int dotsPerLine)
+        {
+            try
+            {
+                using (MemoryStream stream = new MemoryStream(imageBytes))
+                using (Image source = Image.FromStream(stream))
+                {
+                    int paperWidth = Math.Max(1, dotsPerLine);
+                    int width = Math.Min(Math.Max(1, source.Width), paperWidth);
+                    int height = Math.Max(1, (int)Math.Round(source.Height * (width / (double)source.Width)));
+                    using (Bitmap bitmap = new Bitmap(paperWidth, height))
+                    {
+                        using (Graphics graphics = Graphics.FromImage(bitmap))
+                        {
+                            graphics.Clear(Color.White);
+                            graphics.InterpolationMode = InterpolationMode.NearestNeighbor;
+                            graphics.PixelOffsetMode = PixelOffsetMode.Half;
+                            graphics.DrawImage(source, (paperWidth - width) / 2, 0, width, height);
+                        }
+
+                        return PackEscPosBitmap(bitmap);
+                    }
+                }
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        /// <summary><c>GS v 0</c> raster command for a bitmap (1 bit per dot, 1 = black).</summary>
+        private static byte[] PackEscPosBitmap(Bitmap bitmap)
+        {
+            int width = bitmap.Width;
+            int height = bitmap.Height;
+            int bytesPerRow = (width + 7) / 8;
+            List<byte> command = new List<byte>(8 + bytesPerRow * height);
+            command.Add(0x1D); // GS v 0
+            command.Add(0x76);
+            command.Add(0x30);
+            command.Add(0x00);
+            command.Add((byte)(bytesPerRow & 0xFF));
+            command.Add((byte)((bytesPerRow >> 8) & 0xFF));
+            command.Add((byte)(height & 0xFF));
+            command.Add((byte)((height >> 8) & 0xFF));
+            for (int row = 0; row < height; row++)
+            {
+                for (int block = 0; block < bytesPerRow; block++)
+                {
+                    int value = 0;
+                    for (int bit = 0; bit < 8; bit++)
+                    {
+                        int px = block * 8 + bit;
+                        if (px >= width)
+                        {
+                            continue;
+                        }
+                        Color color = bitmap.GetPixel(px, row);
+                        int luminance = (color.R * 299 + color.G * 587 + color.B * 114) / 1000;
+                        if (luminance < 160)
+                        {
+                            value |= 1 << (7 - bit);
+                        }
+                    }
+                    command.Add((byte)value);
+                }
+            }
+            return command.ToArray();
         }
     }
 }
